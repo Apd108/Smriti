@@ -1,0 +1,10 @@
+services:
+  smriti:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
