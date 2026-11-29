@@ -28,12 +28,31 @@ export type DocumentPresetId =
   | 'medicine_strip'
   | 'electricity_bill';
 
+export interface PrescriptionSlot {
+  label: 'morning' | 'afternoon' | 'evening' | 'night' | 'bedtime';
+  hour: number;
+  minute: number;
+  mealTiming: 'before_food' | 'after_food' | 'empty_stomach' | 'bedtime' | 'any';
+}
+
+export interface PrescriptionRule {
+  medicineKey: string;
+  medicineName: string;
+  doctorName: string;
+  patternCode: string;
+  slots: PrescriptionSlot[];
+  sourceDocId: string;
+  notes?: string;
+  updatedAt: number;
+}
+
 export interface DocumentExplanation {
   title: string;
   summarySpoken: string;
   keyPoints: string[];
   medicineKey?: MedicineKey;
   canSaveAsMedicine?: boolean;
+  extractedSchedules?: PrescriptionRule[];
   warning?: string;
   needsKey?: boolean;
 }
@@ -50,6 +69,8 @@ export type IntentType =
   | 'no'
   | 'log_medicine'
   | 'check_medicine'
+  | 'log_water'
+  | 'check_water'
   | 'explain_document'
   | 'sos_help'
   | 'speak_slower'
@@ -67,6 +88,7 @@ export interface IntentSlots {
   matchedMemoryId?: string;      // Exact ID from savedMemories when paraphrased recall matches
   medicineKey?: MedicineKey;     // bp_tablet | sugar_tablet | thyroid_tablet | heart_tablet | general_medicine
   medicineName?: string;         // Native script medicine name
+  askingSchedule?: boolean;      // True when asking when/next dose according to doctor's Rx
   documentType?: DocumentPresetId;
   query?: string;                // Song / YouTube query
   contact?: string;              // Contact name/relation (e.g. "Priya")
@@ -77,6 +99,17 @@ export interface IntentSlots {
 export interface ConversationTurn {
   role: 'user' | 'assistant';
   text: string;
+}
+
+export interface HydrationSettings {
+  enabled: boolean;
+  intervalMinutes: number;
+}
+
+export interface HydrationSummary {
+  todayCount: number;
+  lastDrankAt: number | null;
+  targetGlasses: number;
 }
 
 export interface CloudContextPayload {
@@ -93,7 +126,33 @@ export interface CloudContextPayload {
     displayName: string;
     takenAtLabel: string;
   }>;
+  activePrescriptions?: PrescriptionRule[];
+  todayHydration?: HydrationSummary;
   recentHistory: ConversationTurn[];
+}
+
+export type DetectedTone =
+  | 'calm'
+  | 'confused'
+  | 'urgent_distress'
+  | 'pressured_scam_call'
+  | 'fast_speech';
+
+export interface AcousticMeta {
+  durationMs: number;
+  peakRms: number;
+  avgSpeechRms: number;
+  pauseCount: number;
+  vadTriggered: boolean;
+}
+
+export interface ScamCheckResult {
+  verdict: 'SCAM' | 'SUSPICIOUS' | 'SAFE';
+  riskScore: number;
+  scamType: string;
+  redFlags: string[];
+  reason: string;
+  spokenReply: string;
 }
 
 export interface ClassificationResult {
@@ -103,6 +162,9 @@ export interface ClassificationResult {
   language: LanguageCode;
   reply: string;
   engine: 'gemini' | 'offline';
+  model?: string;
+  detectedTone?: DetectedTone;
+  rescueApplied?: string;
   sttEngine?: string;
   keyConfigured: boolean;
   transcript?: string;
@@ -170,6 +232,10 @@ export interface DebugInfo {
   sttEngine: string;
   ttsEngine: string;
   ttsCache: 'HIT' | 'MISS' | '-';
+  ttsLatencyMs?: number;
+  detectedTone?: string;
+  audioBytes?: number;
+  rescueApplied?: string;
   speechRate: SpeechRatePref;
   largeText: boolean;
   medLogsCount: number;

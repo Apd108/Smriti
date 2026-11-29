@@ -1,27 +1,41 @@
-import { LanguageCode, MedicineDoseLog, MedicineKey, MemoryItem } from '../types';
+import {
+  HydrationSettings,
+  HydrationSummary,
+  LanguageCode,
+  MedicineDoseLog,
+  MedicineKey,
+  MemoryItem,
+  PrescriptionRule
+} from '../types';
+import { DEFAULT_DEMO_PRESCRIPTIONS } from './prescriptionSchedule';
 
 const DB_NAME = 'smriti_memories_db';
-const DB_VERSION = 2;
+const DB_VERSION = 4;
 const STORE_NAME = 'memories';
 const MEDICINE_STORE_NAME = 'medicine_logs';
+const PRESCRIPTION_STORE_NAME = 'prescription_rules';
+const HYDRATION_STORE_NAME = 'hydration_logs';
+const HYDRATION_SETTINGS_KEY = 'smriti_hydration_settings';
+const DEFAULT_WATER_TARGET = 8;
+const RX_CLEARED_FLAG = 'smriti_rx_cleared';
 
 // Canonical synonym dictionary across all 7 Indian languages & English code-mix
 export const SYNONYM_MAP: Record<string, string[]> = {
   keys: [
     'keys', 'key', 'chaabi', 'chabi', 'chaavi', 'chavi', 'kunji', 'chawi', 'saavi',
-    'taalam', 'chabi-kathi', 'killi', 'thaakkol', 'thakkol', 'chavi',
+    'taalam', 'killi', 'thaakkol', 'thakkol', 'chavi', 'chabi-kathi', 'house keys',
     'छपी', 'चबी', 'चाबी', 'चावी', 'சாவி', 'తాళం', 'చావి', 'ଚାବି', 'ଛାବି', 'ଚାଭି', 'চাবি', 'किल्ली',
     'താക്കോൽ', 'താക്കോല്', 'താക്കോലു', 'ചാവി'
   ],
   glasses: [
     'glasses', 'specs', 'spectacles', 'chashma', 'chasma', 'ainak', 'kannadi', 'kannada',
-    'kalladdalu', 'choshma', 'चश्मा', 'ऐनक', 'கண்ணாடி', 'కళ్ళద్దాలు', 'চশমা', 'चष्मा', 'ଚଷମା',
+    'kalladdalu', 'kallajodu', 'choshma', 'चश्मा', 'ऐनक', 'கண்ணாடி', 'కళ్ళద్దాలు', 'চশমা', 'चष्मा', 'ଚଷମା',
     'കണ്ണട'
   ],
   'BP tablet': [
     'bp_tablet', 'bptablet', 'bp', 'blood pressure', 'amlong', 'amlodipine', 'telmisartan',
-    'bp tablet', 'bp pill', 'bp medicine', 'bp ki dawai', 'bp dawai', 'ବିପି', 'ബിപി', 'ബി.പി',
-    'बीपी', 'बी.पी', 'रक्तचाप', 'பிபி', 'బీపీ', 'বিপি'
+    'bp tablet', 'bp pill', 'bp medicine', 'bp ki dawai', 'bp dawai', 'bp gulika', 'bp maathirai', 'bp mandu',
+    'ବିପି', 'ବି.ପି', 'ബിപി', 'ബി.പി', 'बीपी', 'बी.पी', 'रक्तचाप', 'பிபி', 'బీపీ', 'বিপি'
   ],
   sugar_tablet: [
     'sugar_tablet', 'sugartablet', 'sugar', 'diabetes', 'metformin', 'sugar tablet',
@@ -38,9 +52,10 @@ export const SYNONYM_MAP: Record<string, string[]> = {
   ],
   general_medicine: [
     'general_medicine', 'tablet', 'medicine', 'dawai', 'dawa', 'goli', 'pill', 'meds',
-    'marunthu', 'mandu', 'oushadh', 'aushadh', 'ausadha', 'gulika', 'marunnu', 'batika',
-    'दवाई', 'दवा', 'गोली', 'गोलियाँ', 'மருந்து', 'மாத்திரை', 'మందు', 'మాత్ర',
-    'ওষুধ', 'औषध', 'गोळी', 'ଔଷଧ', 'ବଟିକା', 'ഗുളിക', 'മരുന്ന്'
+    'marunthu', 'maathirai', 'mandu', 'oushadh', 'aushadh', 'ausadha', 'gulika', 'marunnu', 'batika',
+    'दवाई', 'दवा', 'गोली', 'गोलियाँ', 'टैबलेट', 'மருந்து', 'மாத்திரை', 'டேப்லெட்', 'మందు', 'మాత్ర', 'టాబ్లెట్',
+    'ওষুধ', 'ট্যাবলেট', 'औषध', 'गोळी', 'ଔଷଧ', 'ବଟିକା', 'ଟାବଲେଟ୍', 'ଟାବଲେଟ', 'ପିଲ୍',
+    'ഗുളിക', 'മരുന്ന്', 'ടാബ്‌ലെറ്റ്', 'ടാബ്ലറ്റ്'
   ],
   wallet: [
     'wallet', 'purse', 'batua', 'batwa', 'paisa', 'money', 'cash',
@@ -210,6 +225,12 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(MEDICINE_STORE_NAME)) {
         db.createObjectStore(MEDICINE_STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(PRESCRIPTION_STORE_NAME)) {
+        db.createObjectStore(PRESCRIPTION_STORE_NAME, { keyPath: 'medicineKey' });
+      }
+      if (!db.objectStoreNames.contains(HYDRATION_STORE_NAME)) {
+        db.createObjectStore(HYDRATION_STORE_NAME, { keyPath: 'dateKey' });
       }
     };
 
@@ -564,4 +585,240 @@ export async function seedDemoMedicineLogs(language: LanguageCode): Promise<Medi
     tx.oncomplete = () => resolve([demoEntry]);
     tx.onerror = () => reject(tx.error);
   });
+}
+
+function setRxClearedFlag(cleared: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (cleared) {
+      localStorage.setItem(RX_CLEARED_FLAG, 'true');
+    } else {
+      localStorage.removeItem(RX_CLEARED_FLAG);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
+function isRxExplicitlyCleared(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(RX_CLEARED_FLAG) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export async function savePrescriptionRule(rule: PrescriptionRule): Promise<void> {
+  setRxClearedFlag(false);
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PRESCRIPTION_STORE_NAME, 'readwrite');
+    tx.objectStore(PRESCRIPTION_STORE_NAME).put(rule);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function savePrescriptionRules(rules: PrescriptionRule[]): Promise<void> {
+  if (!rules || rules.length === 0) return;
+  setRxClearedFlag(false);
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PRESCRIPTION_STORE_NAME, 'readwrite');
+    const store = tx.objectStore(PRESCRIPTION_STORE_NAME);
+    for (const rule of rules) {
+      store.put(rule);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function seedDemoPrescriptions(): Promise<PrescriptionRule[]> {
+  const seeded = DEFAULT_DEMO_PRESCRIPTIONS.map((rule) => ({ ...rule, slots: [...rule.slots] }));
+  await savePrescriptionRules(seeded);
+  return seeded;
+}
+
+export async function getAllPrescriptionRules(): Promise<PrescriptionRule[]> {
+  const db = await openDb();
+  const rows: PrescriptionRule[] = await new Promise((resolve, reject) => {
+    const tx = db.transaction(PRESCRIPTION_STORE_NAME, 'readonly');
+    const req = tx.objectStore(PRESCRIPTION_STORE_NAME).getAll();
+    req.onsuccess = () => resolve((req.result as PrescriptionRule[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+
+  if (rows.length === 0 && !isRxExplicitlyCleared()) {
+    return seedDemoPrescriptions();
+  }
+  return rows;
+}
+
+export async function getPrescriptionRule(medicineKey: MedicineKey): Promise<PrescriptionRule | null> {
+  const all = await getAllPrescriptionRules();
+  if (all.length === 0) return null;
+  return all.find((r) => r.medicineKey === medicineKey) || null;
+}
+
+export async function clearPrescriptionRules(): Promise<void> {
+  setRxClearedFlag(true);
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PRESCRIPTION_STORE_NAME, 'readwrite');
+    const req = tx.objectStore(PRESCRIPTION_STORE_NAME).clear();
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+interface DailyHydrationRow {
+  dateKey: string;
+  count: number;
+  lastDrankAt: number | null;
+}
+
+const hydrationMemFallback = new Map<string, DailyHydrationRow>();
+
+function getLocalDateKey(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getHydrationSettings(): HydrationSettings {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(HYDRATION_SETTINGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const interval = Number(parsed?.intervalMinutes);
+        return {
+          enabled: typeof parsed?.enabled === 'boolean' ? parsed.enabled : true,
+          intervalMinutes:
+            interval === 60 || interval === 120 || interval === 180 ? interval : 120
+        };
+      }
+    }
+  } catch {
+    // Ignore storage read error
+  }
+  return { enabled: true, intervalMinutes: 120 };
+}
+
+export function saveHydrationSettings(settings: HydrationSettings): void {
+  const normalized: HydrationSettings = {
+    enabled: Boolean(settings.enabled),
+    intervalMinutes:
+      settings.intervalMinutes === 60 ||
+      settings.intervalMinutes === 120 ||
+      settings.intervalMinutes === 180
+        ? settings.intervalMinutes
+        : 120
+  };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(HYDRATION_SETTINGS_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+    // Ignore storage write error
+  }
+}
+
+export async function getTodayHydration(): Promise<HydrationSummary> {
+  const dateKey = getLocalDateKey();
+  try {
+    const db = await openDb();
+    const row: DailyHydrationRow | undefined = await new Promise((resolve, reject) => {
+      const tx = db.transaction(HYDRATION_STORE_NAME, 'readonly');
+      const req = tx.objectStore(HYDRATION_STORE_NAME).get(dateKey);
+      req.onsuccess = () => resolve(req.result as DailyHydrationRow | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    if (row) {
+      hydrationMemFallback.set(dateKey, row);
+      return {
+        todayCount: row.count || 0,
+        lastDrankAt: row.lastDrankAt ?? null,
+        targetGlasses: DEFAULT_WATER_TARGET
+      };
+    }
+    return {
+      todayCount: 0,
+      lastDrankAt: null,
+      targetGlasses: DEFAULT_WATER_TARGET
+    };
+  } catch {
+    const mem = hydrationMemFallback.get(dateKey);
+    return {
+      todayCount: mem?.count || 0,
+      lastDrankAt: mem?.lastDrankAt ?? null,
+      targetGlasses: DEFAULT_WATER_TARGET
+    };
+  }
+}
+
+export async function logWaterGlass(
+  glasses = 1
+): Promise<{ todayCount: number; lastDrankAt: number }> {
+  const dateKey = getLocalDateKey();
+  const current = await getTodayHydration();
+  const increment = Number.isFinite(glasses) ? glasses : 1;
+  const nextCount = Math.max(0, current.todayCount + increment);
+  const now = Date.now();
+  const row: DailyHydrationRow = { dateKey, count: nextCount, lastDrankAt: now };
+  hydrationMemFallback.set(dateKey, row);
+
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(HYDRATION_STORE_NAME, 'readwrite');
+      tx.objectStore(HYDRATION_STORE_NAME).put(row);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // In-memory cache already updated
+  }
+
+  return { todayCount: nextCount, lastDrankAt: now };
+}
+
+export async function seedDemoHydration(): Promise<{ todayCount: number; lastDrankAt: number }> {
+  const dateKey = getLocalDateKey();
+  const twoHoursAgo = Date.now() - 2 * 3600 * 1000;
+  const row: DailyHydrationRow = { dateKey, count: 2, lastDrankAt: twoHoursAgo };
+  hydrationMemFallback.set(dateKey, row);
+
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(HYDRATION_STORE_NAME, 'readwrite');
+      tx.objectStore(HYDRATION_STORE_NAME).put(row);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore IDB fallback error
+  }
+
+  return { todayCount: 2, lastDrankAt: twoHoursAgo };
+}
+
+export async function clearHydrationLogs(): Promise<void> {
+  hydrationMemFallback.clear();
+  saveHydrationSettings({ enabled: true, intervalMinutes: 120 });
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(HYDRATION_STORE_NAME, 'readwrite');
+      const req = tx.objectStore(HYDRATION_STORE_NAME).clear();
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    // Ignore IDB clear error
+  }
 }

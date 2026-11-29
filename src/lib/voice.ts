@@ -1,4 +1,4 @@
-import { LanguageCode, SpeechRatePref } from '../types';
+import { AcousticMeta, LanguageCode, SpeechRatePref } from '../types';
 import { playMicStartChime, playMicStopChime } from './earcons';
 
 declare global {
@@ -16,6 +16,7 @@ let activeAudioUrl: string | null = null;
 let activeAudioFinish: (() => void) | null = null;
 let activeTtsEngine = 'none';
 let lastTtsCache: 'HIT' | 'MISS' | '-' = '-';
+let lastTtsLatencyMs = 0;
 let lastTtsError = '';
 
 export function getActiveTtsEngine(): string {
@@ -24,6 +25,10 @@ export function getActiveTtsEngine(): string {
 
 export function getLastTtsCache(): 'HIT' | 'MISS' | '-' {
   return lastTtsCache;
+}
+
+export function getLastTtsLatencyMs(): number {
+  return lastTtsLatencyMs;
 }
 
 export function getLastTtsError(): string {
@@ -309,17 +314,60 @@ export async function playUserVoiceClip(blob: Blob): Promise<void> {
   });
 }
 
-async function fetchAndPlayServerTts(
+interface FetchedTtsChunk {
+  blob: Blob;
+  engine: string;
+  cache: 'HIT' | 'MISS' | '-';
+  latencyMs: number;
+}
+
+function splitIntoSpeechChunks(text: string): string[] {
+  const clean = text.trim().replace(/\s+/g, ' ');
+  if (!clean) return [];
+  const rawParts = clean
+    .split(/(?<=[।.?!])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (rawParts.length <= 1) return [clean];
+
+  const grouped: string[] = [];
+  let buffer = '';
+  for (const part of rawParts) {
+    buffer = buffer ? `${buffer} ${part}` : part;
+    if (buffer.length >= 18) {
+      grouped.push(buffer);
+      buffer = '';
+    }
+  }
+  if (buffer) {
+    if (grouped.length > 0) {
+      grouped[grouped.length - 1] = `${grouped[grouped.length - 1]} ${buffer}`;
+    } else {
+      grouped.push(buffer);
+    }
+  }
+  if (grouped.length > 3) {
+    return [...grouped.slice(0, 2), grouped.slice(2).join(' ')];
+  }
+  return grouped;
+}
+
+function applyTtsTelemetry(res: FetchedTtsChunk): void {
+  activeTtsEngine = res.engine;
+  lastTtsCache = res.cache;
+  lastTtsLatencyMs = res.latencyMs;
+  lastTtsError = '';
+}
+
+async function fetchServerTtsChunk(
   text: string,
   language: LanguageCode,
   speechRate: SpeechRatePref,
   targetSessionId: number,
-  onStart?: () => void,
-  onEnd?: () => void
-): Promise<boolean> {
-  const controller = new AbortController();
-  inFlightTtsAbort = controller;
-  const timeoutId = setTimeout(() => controller.abort(), 14000);
+  controller: AbortController
+): Promise<FetchedTtsChunk | null> {
+  const startedAt = Date.now();
+  const timeoutId = setTimeout(() => controller.abort(), 9000);
 
   try {
     const res = await fetch('/api/tts', {
@@ -331,23 +379,27 @@ async function fetchAndPlayServerTts(
     clearTimeout(timeoutId);
 
     if (speechSessionId !== targetSessionId) {
-      return true;
+      return null;
     }
 
     if (res.ok && res.headers.get('Content-Type')?.includes('audio')) {
-      const engineHeader = res.headers.get('X-TTS-Engine') || 'edge-neural';
+      const engine = res.headers.get('X-TTS-Engine') || 'msedge-tts';
       const cacheHeader = res.headers.get('X-TTS-Cache');
-      activeTtsEngine = engineHeader;
-      lastTtsCache = cacheHeader === 'HIT' || cacheHeader === 'MISS' ? cacheHeader : '-';
-      lastTtsError = '';
+      const cache: 'HIT' | 'MISS' | '-' =
+        cacheHeader === 'HIT' || cacheHeader === 'MISS' ? cacheHeader : '-';
+      const headerLatency = Number(res.headers.get('X-TTS-Latency-Ms'));
+      const latencyMs =
+        Number.isFinite(headerLatency) && headerLatency > 0
+          ? Math.round(headerLatency)
+          : Math.max(1, Date.now() - startedAt);
 
       const audioBlob = await res.blob();
       if (speechSessionId !== targetSessionId) {
-        return true;
+        return null;
       }
 
       if (audioBlob.size > 200) {
-        return await playAudioBlobForSession(audioBlob, targetSessionId, onStart, onEnd);
+        return { blob: audioBlob, engine, cache, latencyMs };
       }
     } else {
       lastTtsCache = '-';
@@ -362,13 +414,36 @@ async function fetchAndPlayServerTts(
   } catch (err: any) {
     clearTimeout(timeoutId);
     if (speechSessionId !== targetSessionId) {
-      return true;
+      return null;
     }
     lastTtsCache = '-';
     lastTtsError = err?.message || 'TTS request failed';
   }
 
-  return false;
+  return null;
+}
+
+async function fetchAndPlayServerTts(
+  text: string,
+  language: LanguageCode,
+  speechRate: SpeechRatePref,
+  targetSessionId: number,
+  onStart?: () => void,
+  onEnd?: () => void
+): Promise<boolean> {
+  const controller = new AbortController();
+  inFlightTtsAbort = controller;
+  const fetched = await fetchServerTtsChunk(
+    text,
+    language,
+    speechRate,
+    targetSessionId,
+    controller
+  );
+  if (speechSessionId !== targetSessionId) return true;
+  if (!fetched) return false;
+  applyTtsTelemetry(fetched);
+  return await playAudioBlobForSession(fetched.blob, targetSessionId, onStart, onEnd);
 }
 
 export async function speak(
@@ -386,19 +461,96 @@ export async function speak(
     return;
   }
 
-  const serverPlayed = await fetchAndPlayServerTts(
-    text,
-    language,
-    speechRate,
-    currentSessionId,
-    onStart,
-    onEnd
-  );
-  if (serverPlayed || speechSessionId !== currentSessionId) {
+  const chunks = splitIntoSpeechChunks(text);
+  const controller = new AbortController();
+  inFlightTtsAbort = controller;
+
+  if (chunks.length <= 1) {
+    const fetched = await fetchServerTtsChunk(
+      chunks[0] || text.trim(),
+      language,
+      speechRate,
+      currentSessionId,
+      controller
+    );
+    if (speechSessionId !== currentSessionId) return;
+    if (fetched) {
+      applyTtsTelemetry(fetched);
+      const played = await playAudioBlobForSession(
+        fetched.blob,
+        currentSessionId,
+        onStart,
+        onEnd
+      );
+      if (played || speechSessionId !== currentSessionId) return;
+    }
+    await speakBrowserStrict(text, language, currentSessionId, speechRate, onStart, onEnd);
     return;
   }
 
-  await speakBrowserStrict(text, language, currentSessionId, speechRate, onStart, onEnd);
+  // Pipelined multi-sentence playback (max 3 chunks): fetch Chunk 1 + prefetch Chunk 2 in parallel
+  const p1 = fetchServerTtsChunk(chunks[0], language, speechRate, currentSessionId, controller);
+  const p2 = fetchServerTtsChunk(chunks[1], language, speechRate, currentSessionId, controller);
+
+  const res1 = await p1;
+  if (speechSessionId !== currentSessionId) return;
+
+  if (!res1) {
+    try {
+      controller.abort();
+    } catch {
+      // Ignore
+    }
+    await speakBrowserStrict(text, language, currentSessionId, speechRate, onStart, onEnd);
+    return;
+  }
+
+  applyTtsTelemetry(res1);
+  const p3 =
+    chunks.length >= 3
+      ? fetchServerTtsChunk(chunks[2], language, speechRate, currentSessionId, controller)
+      : null;
+
+  const ok1 = await playAudioBlobForSession(res1.blob, currentSessionId, onStart, undefined);
+  if (!ok1 || speechSessionId !== currentSessionId) {
+    if (speechSessionId === currentSessionId && onEnd) onEnd();
+    return;
+  }
+
+  const res2 = await p2;
+  if (speechSessionId !== currentSessionId) return;
+  if (!res2) {
+    await speakBrowserStrict(
+      chunks.slice(1).join(' '),
+      language,
+      currentSessionId,
+      speechRate,
+      undefined,
+      onEnd
+    );
+    return;
+  }
+
+  const ok2 = await playAudioBlobForSession(
+    res2.blob,
+    currentSessionId,
+    undefined,
+    p3 ? undefined : onEnd
+  );
+  if (!ok2 || speechSessionId !== currentSessionId) {
+    if (p3 && speechSessionId === currentSessionId && onEnd) onEnd();
+    return;
+  }
+
+  if (p3) {
+    const res3 = await p3;
+    if (speechSessionId !== currentSessionId) return;
+    if (!res3) {
+      await speakBrowserStrict(chunks[2], language, currentSessionId, speechRate, undefined, onEnd);
+      return;
+    }
+    await playAudioBlobForSession(res3.blob, currentSessionId, undefined, onEnd);
+  }
 }
 
 export async function speakAndPlayClip(
@@ -441,6 +593,7 @@ export interface ListenResult {
   transcript: string;
   confidence: number;
   audioBlob: Blob | null;
+  acousticMeta: AcousticMeta;
   effectiveLanguage: LanguageCode;
   sttEngine: 'cloud-audio' | 'browser-stt';
   error?: 'permission_denied' | 'unsupported' | 'no_speech' | 'aborted';
@@ -494,13 +647,19 @@ export function listen(options: {
   let bestConfidence = 0.9;
   const startedAt = Date.now();
   let hasSpoken = false;
+  let peakRms = 0;
+  let speechRmsSum = 0;
+  let speechRmsCount = 0;
+  let pauseCount = 0;
+  let currentlyInPause = false;
+  let inGapSilenceMs = 0;
 
   let resolvePromise: (value: ListenResult) => void;
   const promise = new Promise<ListenResult>((res) => {
     resolvePromise = res;
   });
 
-  // Always finalize inside mediaRecorder.onstop and release tracks/AudioContext in finally
+  // Always finalize inside mediaRecorder.onstop (600ms safety timeout) and release tracks/AudioContext in finally
   const finalizeRecorderAndRelease = async (): Promise<Blob | null> => {
     if (hardTimeoutId) clearTimeout(hardTimeoutId);
     if (silenceTimeoutId) clearTimeout(silenceTimeoutId);
@@ -530,7 +689,7 @@ export function listen(options: {
           const recorder = mediaRecorder!;
           const safetyTimer = setTimeout(() => {
             resolve(chunks.length > 0 ? new Blob(chunks, { type: recorderMimeType }) : null);
-          }, 1500);
+          }, 600);
 
           recorder.onstop = () => {
             clearTimeout(safetyTimer);
@@ -579,6 +738,15 @@ export function listen(options: {
     const collectedBlob =
       rawCollectedBlob && rawCollectedBlob.size > 500 ? rawCollectedBlob : null;
 
+    const acousticMeta: AcousticMeta = {
+      durationMs: elapsedMs,
+      peakRms: Number(peakRms.toFixed(4)),
+      avgSpeechRms:
+        speechRmsCount > 0 ? Number((speechRmsSum / speechRmsCount).toFixed(4)) : 0,
+      pauseCount,
+      vadTriggered: hasSpoken
+    };
+
     const combinedTranscript = (
       result.transcript !== undefined
         ? result.transcript
@@ -588,16 +756,14 @@ export function listen(options: {
     let resolvedError = result.error;
 
     // ZERO-DROP RULE for Cloud Voice Mode:
-    // If user manually tapped Stop OR duration >= 350ms AND audioBlob.size > 2000 bytes (or > 500 if speech detected),
-    // ALWAYS forward audioBlob to /api/transcribe-and-classify even if client VAD did not fire.
+    // If user taps Stop OR durationMs >= 300 && audioBlob.size > 1800 bytes,
+    // ALWAYS forward audioBlob to /api/transcribe-and-classify even if vadTriggered === false.
     if (!resolvedError && options.cloudVoiceReady) {
       const hasValidAudioForManualStop = Boolean(
-        result.manualStop && collectedBlob && collectedBlob.size > 500
+        result.manualStop && rawCollectedBlob && rawCollectedBlob.size > 500
       );
       const hasSubstantialAudio = Boolean(
-        elapsedMs >= 350 &&
-          collectedBlob &&
-          collectedBlob.size > (hasSpoken ? 500 : 2000)
+        elapsedMs >= 300 && rawCollectedBlob && rawCollectedBlob.size > 1800
       );
       if (hasSpoken || hasValidAudioForManualStop || hasSubstantialAudio) {
         resolvedError = undefined;
@@ -615,6 +781,7 @@ export function listen(options: {
       transcript: combinedTranscript,
       confidence: result.confidence !== undefined ? result.confidence : bestConfidence,
       audioBlob: result.audioBlob !== undefined ? result.audioBlob : fallbackBlob,
+      acousticMeta,
       effectiveLanguage,
       sttEngine: options.cloudVoiceReady ? 'cloud-audio' : 'browser-stt',
       error: resolvedError
@@ -691,7 +858,7 @@ export function listen(options: {
         if (silenceTimeoutId) clearTimeout(silenceTimeoutId);
         silenceTimeoutId = setTimeout(() => {
           finish({ transcript: combined });
-        }, 2500);
+        }, 2100);
       };
 
       recognition.onerror = (event: any) => {
@@ -755,7 +922,7 @@ export function listen(options: {
         }
       };
 
-      // 100ms timeslices catch ultra-short/rapid 0.5s speech cleanly
+      // 100ms timeslices catch ultra-short/rapid words without clipping
       mediaRecorder.start(100);
 
       playMicStartChime();
@@ -804,6 +971,7 @@ export function listen(options: {
           }
 
           const rms = Math.sqrt(sumSquares / analyser.fftSize);
+          if (rms > peakRms) peakRms = rms;
           options.onAudioLevel(Math.min(1, rms * 8));
 
           // Measure ambient RMS noise floor during first 180ms (clamped 0.004..0.014)
@@ -814,15 +982,30 @@ export function listen(options: {
             noiseFloor = Math.min(0.014, Math.max(0.004, ambientSum / ambientCount));
           }
 
-          // Adaptive VAD in Cloud Voice Mode
-          if (options.cloudVoiceReady) {
-            const onsetThreshold = Math.max(0.010, noiseFloor * 1.9);
-            const silenceThreshold = Math.max(0.008, noiseFloor * 1.35);
+          const onsetThreshold = Math.max(0.009, noiseFloor * 1.85);
+          const silenceThreshold = Math.max(0.007, noiseFloor * 1.3);
 
+          if (rms > onsetThreshold) {
+            speechRmsSum += rms;
+            speechRmsCount += 1;
+            if (currentlyInPause && inGapSilenceMs >= 350) {
+              pauseCount += 1;
+            }
+            currentlyInPause = false;
+            inGapSilenceMs = 0;
+          } else if (hasSpoken && rms < silenceThreshold) {
+            inGapSilenceMs += dt;
+            if (inGapSilenceMs >= 350) {
+              currentlyInPause = true;
+            }
+          }
+
+          // Adaptive Elderly-Aware VAD in Cloud Voice Mode
+          if (options.cloudVoiceReady) {
             if (!hasSpoken) {
               if (rms > onsetThreshold) {
                 speechConsecutiveMs += dt;
-                if (speechConsecutiveMs >= 50) {
+                if (speechConsecutiveMs >= 45) {
                   hasSpoken = true;
                   continuousSilenceMs = 0;
                   if (noSpeechTimeoutId) {
@@ -837,7 +1020,7 @@ export function listen(options: {
             } else {
               if (rms < silenceThreshold) {
                 continuousSilenceMs += dt;
-                if (continuousSilenceMs >= 1800) {
+                if (continuousSilenceMs >= 2100) {
                   finish();
                   return;
                 }
@@ -867,13 +1050,13 @@ export function listen(options: {
       initBrowserRecognition();
     }
 
-    // Hard max duration: 15s
+    // Hard max duration: 16s
     hardTimeoutId = setTimeout(() => {
       finish();
-    }, 15000);
+    }, 16000);
 
-    // Initial silence timeout: 7s
-    // Note: in cloudVoiceReady mode, finish() STILL honors the zero-drop rule (>=350ms && >2000 bytes).
+    // Initial silence timeout: 7.5s
+    // ZERO-DROP: in cloudVoiceReady mode, finish() STILL forwards audio if >=300ms && >1800 bytes.
     noSpeechTimeoutId = setTimeout(() => {
       if (!hasSpoken && !finalTranscript.trim() && !interimTranscript.trim()) {
         if (options.cloudVoiceReady) {
@@ -882,7 +1065,7 @@ export function listen(options: {
           finish({ error: 'no_speech' });
         }
       }
-    }, 7000);
+    }, 7500);
   });
 
   return { promise, stop };

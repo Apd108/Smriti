@@ -89,6 +89,33 @@ export interface LanguageConfig {
   dailyRecapTitle: string;
   dailyRecapEmpty: string;
   dailyRecapTemplate: (memSummary: string, medSummary: string) => string;
+  // Feature 5: Hydration Reminder ("Drink Water")
+  waterReminderBadge: string;
+  waterReminderTitle: string;
+  waterReminderPrompt: string;
+  waterDrankBtnLabel: string;
+  waterSnoozeBtnLabel: string;
+  waterLoggedTemplate: (count: number, target: number) => string;
+  waterSnoozedReply: string;
+  waterProgressLabel: (count: number, target: number) => string;
+  waterCheckTemplate: (count: number, target: number, lastTimeDesc?: string | null) => string;
+  waterDailyRecapLine: (count: number, target: number) => string;
+  // Additional 100% native UI localization
+  scamDetectedTitle: string;
+  suspiciousTitle: string;
+  safeTitle: string;
+  whyLabel: string;
+  senderLabel: string;
+  alertSentPriyaNote: string;
+  doneBackLabel: string;
+  playMyVoiceAgainLabel: string;
+  playingVoiceLabel: string;
+  readSavedNoteAgainLabel: string;
+  playingNoteLabel: string;
+  demoSampleNotice: string;
+  recordedPrefix: string;
+  savedNotePrefix: string;
+  sosCalmBadge: string;
   hintExamples: string[];
 }
 
@@ -181,6 +208,35 @@ export const LANGUAGES: Record<LanguageCode, LanguageConfig> = {
     dailyRecapEmpty: 'आज अभी तक कोई बात या दवाई नोट नहीं हुई है।',
     dailyRecapTemplate: (memSummary, medSummary) =>
       `आज आपने ${memSummary} बताया है। दवाइयों में: ${medSummary}।`,
+    waterReminderBadge: '💧 पानी की याद',
+    waterReminderTitle: 'पानी पीने का समय',
+    waterReminderPrompt: 'माँ, कृपया अभी एक गिलास पानी पी लीजिए। काफी देर हो गई है।',
+    waterDrankBtnLabel: 'मैंने पानी पी लिया',
+    waterSnoozeBtnLabel: '15 मिनट बाद याद दिलाएँ',
+    waterLoggedTemplate: (count, target) =>
+      `बहुत अच्छा! आज आपका ${count} गिलास पानी हो गया (लक्ष्य ${target})।`,
+    waterSnoozedReply: 'ठीक है, मैं 15 मिनट बाद फिर प्यार से याद दिलाऊँगी।',
+    waterProgressLabel: (count, target) => `आज: ${count} / ${target} गिलास`,
+    waterCheckTemplate: (count, target, lastTimeDesc) =>
+      count === 0
+        ? `आज अभी तक पानी नोट नहीं हुआ है (लक्ष्य ${target} गिलास)। कृपया थोड़ा पानी पी लें।`
+        : `आज आपने अब तक ${count} गिलास पानी पिया है (लक्ष्य ${target})${lastTimeDesc ? `, आखिरी गिलास ${lastTimeDesc}` : ''}।`,
+    waterDailyRecapLine: (count, target) => `आज पानी: ${count} / ${target} गिलास`,
+    scamDetectedTitle: 'धोखाधड़ी पकड़ी गई',
+    suspiciousTitle: 'संदिग्ध संदेश',
+    safeTitle: 'सुरक्षित संदेश',
+    whyLabel: 'कारण:',
+    senderLabel: 'भेजने वाले:',
+    alertSentPriyaNote: 'प्रिया को अलर्ट भेजा गया',
+    doneBackLabel: 'ठीक है / वापस',
+    playMyVoiceAgainLabel: 'मेरी आवाज़ फिर से सुनें',
+    playingVoiceLabel: 'आपकी आवाज़ चल रही है...',
+    readSavedNoteAgainLabel: 'लिखा हुआ फिर से सुनें',
+    playingNoteLabel: 'पढ़कर सुना रही हूँ...',
+    demoSampleNotice: 'डेमो उदाहरण — अपनी आवाज़ सुनने के लिए बोलकर सेव करें',
+    recordedPrefix: 'रिकॉर्ड समय:',
+    savedNotePrefix: 'सेव समय:',
+    sosCalmBadge: 'शांत रहें',
     hintExamples: [
       'मेरी चाबी कहाँ है?',
       'मैंने बीपी की गोली खा ली',
@@ -275,6 +331,36 @@ export const LANGUAGES: Record<LanguageCode, LanguageConfig> = {
     dailyRecapEmpty: 'இன்று இன்னும் எந்தத் தகவலும் அல்லது மருந்தும் பதிவு செய்யப்படவில்லை.',
     dailyRecapTemplate: (memSummary, medSummary) =>
       `இன்று நீங்கள் ${memSummary} கூறியுள்ளீர்கள். மருந்துகள்: ${medSummary}.`,
+    waterReminderBadge: '💧 தண்ணீர் நேரம்',
+    waterReminderTitle: 'தண்ணீர் குடியுங்கள்',
+    waterReminderPrompt:
+      'அம்மா, தயவுசெய்து இப்போது ஒரு டம்ளர் தண்ணீர் குடியுங்கள். குடித்து சிறிது நேரம் ஆகிவிட்டது.',
+    waterDrankBtnLabel: 'நான் தண்ணீர் குடித்தேன்',
+    waterSnoozeBtnLabel: '15 நிமிடம் கழித்து நினைவூட்டு',
+    waterLoggedTemplate: (count, target) =>
+      `மிக நல்லது! இன்று ${count} டம்ளர் தண்ணீர் குடித்துவிட்டீர்கள் (இலக்கு ${target}).`,
+    waterSnoozedReply: 'சரி, 15 நிமிடம் கழித்து மீண்டும் அன்பாக நினைவூட்டுகிறேன்.',
+    waterProgressLabel: (count, target) => `இன்று: ${count} / ${target} டம்ளர்`,
+    waterCheckTemplate: (count, target, lastTimeDesc) =>
+      count === 0
+        ? `இன்று இன்னும் தண்ணீர் பதிவு செய்யப்படவில்லை (இலக்கு ${target}). தயவுசெய்து தண்ணீர் குடியுங்கள்.`
+        : `இன்று இதுவரை ${count} டம்ளர் தண்ணீர் குடித்துள்ளீர்கள் (இலக்கு ${target})${lastTimeDesc ? `, கடைசியாக ${lastTimeDesc}` : ''}.`,
+    waterDailyRecapLine: (count, target) => `இன்று தண்ணீர்: ${count} / ${target} டம்ளர்`,
+    scamDetectedTitle: 'மோசடி கண்டறியப்பட்டது',
+    suspiciousTitle: 'சந்தேகத்திற்கிடமான செய்தி',
+    safeTitle: 'பாதுகாப்பானது',
+    whyLabel: 'காரணம்:',
+    senderLabel: 'அனுப்புநர்:',
+    alertSentPriyaNote: 'பிரியாவுக்கு எச்சரிக்கை அனுப்பப்பட்டது',
+    doneBackLabel: 'சரி / பின்செல்',
+    playMyVoiceAgainLabel: 'என் குரலை மீண்டும் கேள்',
+    playingVoiceLabel: 'உங்கள் குரல் ஒலிக்கிறது...',
+    readSavedNoteAgainLabel: 'சேமித்த குறிப்பை மீண்டும் கேள்',
+    playingNoteLabel: 'வாசித்து காட்டுகிறேன்...',
+    demoSampleNotice: 'மாதிரி பதிவு — உங்கள் குரலைக் கேட்க பேசி சேமிக்கவும்',
+    recordedPrefix: 'பதிவு நேரம்:',
+    savedNotePrefix: 'சேமித்த நேரம்:',
+    sosCalmBadge: 'அமைதியாக இருங்கள்',
     hintExamples: [
       'என் சாவி எங்கே?',
       'நான் பிபி மாத்திரை சாப்பிட்டேன்',
@@ -369,6 +455,35 @@ export const LANGUAGES: Record<LanguageCode, LanguageConfig> = {
     dailyRecapEmpty: 'ఈరోజు ఇంకా ఏ విషయాలు లేదా మందులు నమోదు కాలేదు.',
     dailyRecapTemplate: (memSummary, medSummary) =>
       `ఈరోజు మీరు ${memSummary} చెప్పారు. మందులు: ${medSummary}.`,
+    waterReminderBadge: '💧 నీళ్ళు తాగే సమయం',
+    waterReminderTitle: 'మంచి నీళ్ళు తాగండి',
+    waterReminderPrompt: 'అమ్మా, దయచేసి ఇప్పుడు ఒక గ్లాసు మంచి నీళ్ళు తాగండి. చాలా సేపయింది కదా.',
+    waterDrankBtnLabel: 'నేను నీళ్ళు తాగాను',
+    waterSnoozeBtnLabel: '15 నిమిషాల తర్వాత గుర్తు చేయి',
+    waterLoggedTemplate: (count, target) =>
+      `చాలా మంచిది! ఈరోజు మీరు ${count} గ్లాసుల నీళ్ళు తాగారు (లక్ష్యం ${target}).`,
+    waterSnoozedReply: 'సరే, 15 నిమిషాల తర్వాత మళ్ళీ నెమ్మదిగా గుర్తు చేస్తాను.',
+    waterProgressLabel: (count, target) => `ఈరోజు: ${count} / ${target} గ్లాసులు`,
+    waterCheckTemplate: (count, target, lastTimeDesc) =>
+      count === 0
+        ? `ఈరోజు ఇంకా నీళ్ళు నమోదు కాలేదు (లక్ష్యం ${target}). దయచేసి కొంచెం నీళ్ళు తాగండి.`
+        : `ఈరోజు ఇప్పటివరకు ${count} గ్లాసుల నీళ్ళు తాగారు (లక్ష్యం ${target})${lastTimeDesc ? `, చివరిసారి ${lastTimeDesc}` : ''}.`,
+    waterDailyRecapLine: (count, target) => `ఈరోజు నీళ్ళు: ${count} / ${target} గ్లాసులు`,
+    scamDetectedTitle: 'మోసం గుర్తించబడింది',
+    suspiciousTitle: 'అనుమానాస్పద సందేశం',
+    safeTitle: 'సురక్షితంగా ఉంది',
+    whyLabel: 'కారణం:',
+    senderLabel: 'పంపినవారు:',
+    alertSentPriyaNote: 'ప్రియాకు హెచ్చరిక పంపాము',
+    doneBackLabel: 'సరే / వెనుకకు',
+    playMyVoiceAgainLabel: 'నా వాయిస్ మళ్ళీ వినిపించు',
+    playingVoiceLabel: 'మీ వాయిస్ వినిపిస్తున్నాను...',
+    readSavedNoteAgainLabel: 'సేవ్ చేసిన నోట్ మళ్ళీ చదువు',
+    playingNoteLabel: 'వినిపిస్తున్నాను...',
+    demoSampleNotice: 'డెమో నమూనా — మీ స్వరం వినడానికి మాట్లాడి సేవ్ చేయండి',
+    recordedPrefix: 'రికార్డ్ సమయం:',
+    savedNotePrefix: 'సేవ్ చేసిన సమయం:',
+    sosCalmBadge: 'ప్రశాంతంగా ఉండండి',
     hintExamples: [
       'నా తాళాలు ఎక్కడ ఉన్నాయి?',
       'నేను బీపీ మందు వేసుకున్నాను',
@@ -463,6 +578,35 @@ export const LANGUAGES: Record<LanguageCode, LanguageConfig> = {
     dailyRecapEmpty: 'আজ এখনো কোনো কথা বা ওষুধ নোট করা হয়নি।',
     dailyRecapTemplate: (memSummary, medSummary) =>
       `আজ আপনি ${memSummary} জানিয়েছেন। ওষুধের তথ্য: ${medSummary}।`,
+    waterReminderBadge: '💧 জল খাওয়ার সময়',
+    waterReminderTitle: 'জল পান করুন',
+    waterReminderPrompt: 'মা, দয়া করে এখন এক গ্লাস জল খেয়ে নিন। অনেকক্ষণ হয়ে গেছে।',
+    waterDrankBtnLabel: 'আমি জল খেয়েছি',
+    waterSnoozeBtnLabel: '১৫ মিনিট পরে মনে করিয়ে দিন',
+    waterLoggedTemplate: (count, target) =>
+      `খুব ভালো! আজ আপনার ${count} গ্লাস জল খাওয়া হলো (লক্ষ্য ${target})।`,
+    waterSnoozedReply: 'ঠিক আছে, ১৫ মিনিট পর আমি আবার মনে করিয়ে দেব।',
+    waterProgressLabel: (count, target) => `আজ: ${count} / ${target} গ্লাস`,
+    waterCheckTemplate: (count, target, lastTimeDesc) =>
+      count === 0
+        ? `আজ এখনো জল খাওয়া লেখা হয়নি (লক্ষ্য ${target})। একটু জল খেয়ে নিন।`
+        : `আজ আপনি এ পর্যন্ত ${count} গ্লাস জল খেয়েছেন (লক্ষ্য ${target})${lastTimeDesc ? `, শেষবার ${lastTimeDesc}` : ''}।`,
+    waterDailyRecapLine: (count, target) => `আজ জল: ${count} / ${target} গ্লাস`,
+    scamDetectedTitle: 'প্রতারণা ধরা পড়েছে',
+    suspiciousTitle: 'সন্দেহজনক বার্তা',
+    safeTitle: 'নিরাপদ বার্তা',
+    whyLabel: 'কারণ:',
+    senderLabel: 'প্রেরক:',
+    alertSentPriyaNote: 'প্রিয়াকে সতর্কবার্তা পাঠানো হয়েছে',
+    doneBackLabel: 'ঠিক আছে / ফিরে যান',
+    playMyVoiceAgainLabel: 'আমার কথা আবার শোনাও',
+    playingVoiceLabel: 'আপনার কথা শোনাচ্ছি...',
+    readSavedNoteAgainLabel: 'সংরক্ষিত কথা আবার শোনাও',
+    playingNoteLabel: 'পড়ে শোনাচ্ছি...',
+    demoSampleNotice: 'ডেমো নমুনা — নিজের কণ্ঠ শুনতে কথা বলে সেভ করুন',
+    recordedPrefix: 'রেকর্ডের সময়:',
+    savedNotePrefix: 'সেভের সময়:',
+    sosCalmBadge: 'শান্ত থাকুন',
     hintExamples: [
       'আমার চাবি কোথায়?',
       'আমি বিপি ওষুধ খেয়েছি',
@@ -557,6 +701,35 @@ export const LANGUAGES: Record<LanguageCode, LanguageConfig> = {
     dailyRecapEmpty: 'आज अजून कोणतीही गोष्ट किंवा औषध नोंदवलेले नाही.',
     dailyRecapTemplate: (memSummary, medSummary) =>
       `आज तुम्ही ${memSummary} सांगितले आहे. औषधे: ${medSummary}.`,
+    waterReminderBadge: '💧 पाणी पिण्याची वेळ',
+    waterReminderTitle: 'पाणी प्या',
+    waterReminderPrompt: 'आई, कृपया आत्ता एक ग्लास पाणी पिऊन घे. खूप वेळ झाला आहे.',
+    waterDrankBtnLabel: 'मी पाणी प्यायले',
+    waterSnoozeBtnLabel: '१५ मिनिटांनी आठवण करा',
+    waterLoggedTemplate: (count, target) =>
+      `खूप छान! आज तुमचे ${count} ग्लास पाणी झाले (लक्ष्य ${target}).`,
+    waterSnoozedReply: 'ठीक आहे, मी १५ मिनिटांनी पुन्हा हळूच आठवण करून देईन.',
+    waterProgressLabel: (count, target) => `आज: ${count} / ${target} ग्लास`,
+    waterCheckTemplate: (count, target, lastTimeDesc) =>
+      count === 0
+        ? `आज अजून पाण्याची नोंद नाही (लक्ष्य ${target}). कृपया थोडे पाणी प्या.`
+        : `आज तुम्ही आतापर्यंत ${count} ग्लास पाणी प्यायले आहे (लक्ष्य ${target})${lastTimeDesc ? `, शेवटचे ${lastTimeDesc}` : ''}.`,
+    waterDailyRecapLine: (count, target) => `आजचे पाणी: ${count} / ${target} ग्लास`,
+    scamDetectedTitle: 'फसवणूक पकडली गेली',
+    suspiciousTitle: 'संशयास्पद मेसेज',
+    safeTitle: 'सुरक्षित मेसेज',
+    whyLabel: 'कारण:',
+    senderLabel: 'पाठवणारे:',
+    alertSentPriyaNote: 'प्रियाला अलर्ट पाठवला',
+    doneBackLabel: 'ठीक आहे / मागे',
+    playMyVoiceAgainLabel: 'माझा आवाज पुन्हा ऐका',
+    playingVoiceLabel: 'तुमचा आवाज चालू आहे...',
+    readSavedNoteAgainLabel: 'जतन केलेला मजकूर पुन्हा ऐका',
+    playingNoteLabel: 'वाचून दाखवत आहे...',
+    demoSampleNotice: 'डेमो नमुना — स्वतःचा आवाज ऐकण्यासाठी बोलून जतन करा',
+    recordedPrefix: 'रेकॉर्ड वेळ:',
+    savedNotePrefix: 'जतन वेळ:',
+    sosCalmBadge: 'शांत राहा',
     hintExamples: [
       'माझी किल्ली कुठे आहे?',
       'मी बीपीची गोळी घेतली',
@@ -651,6 +824,35 @@ export const LANGUAGES: Record<LanguageCode, LanguageConfig> = {
     dailyRecapEmpty: 'ଆଜି ଏଯାଏଁ କୌଣସି କଥା ବା ଔଷଧ ଲେଖା ହୋଇନାହିଁ।',
     dailyRecapTemplate: (memSummary, medSummary) =>
       `ଆଜି ଆପଣ ${memSummary} କହିଛନ୍ତି। ଔଷଧ ତଥ୍ୟ: ${medSummary}।`,
+    waterReminderBadge: '💧 ପାଣି ପିଇବାର ସମୟ',
+    waterReminderTitle: 'ପାଣି ପିଅନ୍ତୁ',
+    waterReminderPrompt: 'ମାଆ, ଦୟାକରି ଏବେ ଗୋଟିଏ ଗ୍ଲାସ୍ ପାଣି ପିଇଦିଅନ୍ତୁ। ବହୁତ ସମୟ ହେଲାଣି।',
+    waterDrankBtnLabel: 'ମୁଁ ପାଣି ପିଇଲି',
+    waterSnoozeBtnLabel: '୧୫ ମିନିଟ୍ ପରେ ମନେ ପକାନ୍ତୁ',
+    waterLoggedTemplate: (count, target) =>
+      `ବହୁତ ଭଲ! ଆଜି ଆପଣଙ୍କର ${count} ଗ୍ଲାସ୍ ପାଣି ହୋଇଗଲା (ଲକ୍ଷ୍ୟ ${target})।`,
+    waterSnoozedReply: 'ଠିକ୍ ଅଛି, ମୁଁ ୧୫ ମିନିଟ୍ ପରେ ପୁଣି ମନେ ପକାଇଦେବି।',
+    waterProgressLabel: (count, target) => `ଆଜି: ${count} / ${target} ଗ୍ଲାସ୍`,
+    waterCheckTemplate: (count, target, lastTimeDesc) =>
+      count === 0
+        ? `ଆଜି ଏଯାଏଁ ପାଣି ଲେଖା ହୋଇନାହିଁ (ଲକ୍ଷ୍ୟ ${target} ଗ୍ଲାସ୍)। ଦୟାକରି ଗ୍ଲାସେ ପାଣି ପିଅନ୍ତୁ।`
+        : `ଆଜି ଆପଣ ଏପର୍ଯ୍ୟନ୍ତ ${count} ଗ୍ଲାସ୍ ପାଣି ପିଇଛନ୍ତି (ଲକ୍ଷ୍ୟ ${target})${lastTimeDesc ? `, ଶେଷ ଥର ${lastTimeDesc}` : ''}।`,
+    waterDailyRecapLine: (count, target) => `ଆଜି ପାଣି: ${count} / ${target} ଗ୍ଲାସ୍`,
+    scamDetectedTitle: 'ଠକେଇ ଧରାପଡ଼ିଛି',
+    suspiciousTitle: 'ସନ୍ଦେହଜନକ ମେସେଜ୍',
+    safeTitle: 'ସୁରକ୍ଷିତ ମେସେଜ୍',
+    whyLabel: 'କାରଣ:',
+    senderLabel: 'ପଠାଇଛନ୍ତି:',
+    alertSentPriyaNote: 'ପ୍ରିୟାଙ୍କୁ ଆଲର୍ଟ ପଠାଯାଇଛି',
+    doneBackLabel: 'ଠିକ୍ ଅଛି / ପଛକୁ',
+    playMyVoiceAgainLabel: 'ମୋର ସ୍ୱର ଆଉ ଥରେ ଶୁଣନ୍ତୁ',
+    playingVoiceLabel: 'ଆପଣଙ୍କ ସ୍ୱର ଚାଲୁଛି...',
+    readSavedNoteAgainLabel: 'ସେଭ୍ ଥିବା କଥା ଆଉ ଥରେ ଶୁଣନ୍ତୁ',
+    playingNoteLabel: 'ପଢ଼ି ଶୁଣାଉଛି...',
+    demoSampleNotice: 'ଡେମୋ ନମୁନା — ନିଜ ସ୍ୱର ଶୁଣିବାକୁ କହି ସେଭ୍ କରନ୍ତୁ',
+    recordedPrefix: 'ରେକର୍ଡ ସମୟ:',
+    savedNotePrefix: 'ସେଭ୍ ସମୟ:',
+    sosCalmBadge: 'ଶାନ୍ତ ରୁହନ୍ତୁ',
     hintExamples: [
       'ମୋ ଚାବି କେଉଁଠି ଅଛି?',
       'ମୁଁ ବିପି ବଟିକା ଖାଇଲି',
@@ -747,6 +949,35 @@ export const LANGUAGES: Record<LanguageCode, LanguageConfig> = {
     dailyRecapEmpty: 'ഇന്ന് ഇതുവരെ കാര്യങ്ങളോ മരുന്നുകളോ ഒന്നും ചേർത്തിട്ടില്ല.',
     dailyRecapTemplate: (memSummary, medSummary) =>
       `ഇന്ന് നിങ്ങൾ ${memSummary} പറഞ്ഞു. മരുന്നുകൾ: ${medSummary}.`,
+    waterReminderBadge: '💧 വെള്ളം കുടിക്കാനുള്ള സമയം',
+    waterReminderTitle: 'വെള്ളം കുടിക്കൂ',
+    waterReminderPrompt: 'അമ്മേ, ഇപ്പോൾ ഒരു ഗ്ലാസ്സ് വെള്ളം കുടിക്കൂ. കുറെ നേരമായില്ലേ.',
+    waterDrankBtnLabel: 'ഞാൻ വെള്ളം കുടിച്ചു',
+    waterSnoozeBtnLabel: '15 മിനിറ്റിന് ശേഷം ഓർമ്മിപ്പിക്കൂ',
+    waterLoggedTemplate: (count, target) =>
+      `വളരെ നല്ലത്! ഇന്ന് ${count} ഗ്ലാസ്സ് വെള്ളം കുടിച്ചു (ലക്ഷ്യം ${target}).`,
+    waterSnoozedReply: 'ശരി, 15 മിനിറ്റ് കഴിഞ്ഞ് വീണ്ടും ഓർമ്മിപ്പിക്കാം.',
+    waterProgressLabel: (count, target) => `ഇന്ന്: ${count} / ${target} ഗ്ലാസ്സ്`,
+    waterCheckTemplate: (count, target, lastTimeDesc) =>
+      count === 0
+        ? `ഇന്ന് ഇതുവരെ വെള്ളം കുടിച്ചത് കുറിച്ചിട്ടില്ല (ലക്ഷ്യം ${target} ഗ്ലാസ്സ്). ദയവായി കുറച്ച് വെള്ളം കുടിക്കൂ.`
+        : `ഇന്ന് ഇതുവരെ ${count} ഗ్లాസ്സ് വെള്ളം കുടിച്ചു (ലക്ഷ്യം ${target})${lastTimeDesc ? `, അവസാനം ${lastTimeDesc}` : ''}.`,
+    waterDailyRecapLine: (count, target) => `ഇന്ന് വെള്ളം: ${count} / ${target} ഗ്ലാസ്സ്`,
+    scamDetectedTitle: 'തട്ടിപ്പ് കണ്ടെത്തി',
+    suspiciousTitle: 'സംശയാസ്പദമായ സന്ദേശം',
+    safeTitle: 'സുരക്ഷിതമാണ്',
+    whyLabel: 'കാരണം:',
+    senderLabel: 'അയച്ചത്:',
+    alertSentPriyaNote: 'പ്രിയയ്ക്ക് അറിയിപ്പ് അയച്ചു',
+    doneBackLabel: 'ശരി / തിരികെ',
+    playMyVoiceAgainLabel: 'എന്റെ ശബ്ദം വീണ്ടും കേൾക്കൂ',
+    playingVoiceLabel: 'നിങ്ങളുടെ ശബ്ദം കേൾക്കുന്നു...',
+    readSavedNoteAgainLabel: 'സേവ് ചെയ്ത കുറിപ്പ് വീണ്ടും കേൾക്കൂ',
+    playingNoteLabel: 'വായിക്കുന്നു...',
+    demoSampleNotice: 'ഡെമോ മാതൃക — സ്വന്തം ശബ്ദം കേൾക്കാൻ സംസാരിച്ച് സേവ് ചെയ്യൂ',
+    recordedPrefix: 'റെക്കോർഡ് സമയം:',
+    savedNotePrefix: 'സേവ് ചെയ്ത സമയം:',
+    sosCalmBadge: 'ശാന്തമായിരിക്കൂ',
     hintExamples: [
       'എന്റെ താക്കോൽ എവിടെയാണ്?',
       'ഞാൻ ബിപി ഗുളിക കഴിച്ചു',

@@ -524,24 +524,24 @@ export interface DemoDocumentCardMeta {
 
 export const DEMO_DOCUMENT_CARDS: DemoDocumentCardMeta[] = [
   {
+    presetId: 'prescription',
+    badge: 'Doctor Rx',
+    title: 'Doctor Prescription',
+    subtitle: 'Dr. R. Mohanty, MD • BP & Sugar schedule',
+    accentColor: '#2563EB'
+  },
+  {
     presetId: 'medicine_strip',
     badge: 'Medicine Strip',
     title: 'Amlodipine 5mg (Amlong-5)',
-    subtitle: '1 tab daily after breakfast • Exp 11/2027',
+    subtitle: 'Medicine strip • 1 tab daily after breakfast',
     accentColor: '#059669'
-  },
-  {
-    presetId: 'prescription',
-    badge: 'Doctor Rx',
-    title: 'Dr. R. Mohanty (MD)',
-    subtitle: 'Metformin 500mg (1-0-1) + Amlodipine 5mg (1-0-0)',
-    accentColor: '#2563EB'
   },
   {
     presetId: 'electricity_bill',
     badge: 'Electricity Bill',
-    title: 'TPCODL / BESCOM Monthly Bill',
-    subtitle: 'Due ₹1,420 • By 5 Dec 2026 • Consumer #40291833',
+    title: 'Electricity Bill',
+    subtitle: 'Monthly bill • ₹1,420 due 5 Dec',
     accentColor: '#D97706'
   }
 ];

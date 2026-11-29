@@ -1,15 +1,19 @@
 import {
+  AcousticMeta,
   ClassificationResult,
   CloudContextPayload,
   DocumentExplanation,
   DocumentPresetId,
   InboxMessage,
-  LanguageCode
+  LanguageCode,
+  ScamCheckResult,
+  SpeechRatePref
 } from '../types';
 import { classifyOffline } from './offlineNlp';
 
 export interface ServerHealthResponse {
   ok: boolean;
+  reachable: boolean;
   keyConfigured: boolean;
   geminiConfigured: boolean;
   sarvamConfigured: boolean;
@@ -18,13 +22,17 @@ export interface ServerHealthResponse {
   lastError?: string | null;
 }
 
-export async function checkServerHealth(): Promise<ServerHealthResponse> {
+export async function checkServerHealth(timeoutMs = 3000): Promise<ServerHealthResponse> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch('/api/health');
+    const res = await fetch('/api/health', { signal: controller.signal });
+    clearTimeout(timer);
     if (!res.ok) throw new Error('Health check failed');
     const data = await res.json();
     return {
       ok: Boolean(data.ok),
+      reachable: true,
       keyConfigured: Boolean(data.keyConfigured),
       geminiConfigured: Boolean(data.geminiConfigured),
       sarvamConfigured: Boolean(data.sarvamConfigured),
@@ -33,8 +41,10 @@ export async function checkServerHealth(): Promise<ServerHealthResponse> {
       lastError: data.lastError || null
     };
   } catch {
+    clearTimeout(timer);
     return {
       ok: true,
+      reachable: false,
       keyConfigured: false,
       geminiConfigured: false,
       sarvamConfigured: false,
@@ -59,30 +69,61 @@ async function blobToBase64(blob: Blob): Promise<string> {
 
 export async function checkScam(
   message: InboxMessage,
-  language: LanguageCode
-): Promise<{ verdict: 'SCAM' | 'SUSPICIOUS' | 'SAFE'; reason: string; spokenReply: string }> {
+  language: LanguageCode,
+  speechRate?: SpeechRatePref
+): Promise<ScamCheckResult> {
+  const offlineFallbackReason: Record<LanguageCode, string> = {
+    'ml-IN': 'സെർവറുമായി ബന്ധപ്പെടാൻ കഴിഞ്ഞില്ല.',
+    'or-IN': 'ସର୍ଭର୍ ସହ ଯୋଗାଯୋଗ ହୋଇପାରିଲା ନାହିଁ।',
+    'hi-IN': 'सर्वर से संपर्क नहीं हो पाया।',
+    'ta-IN': 'சர்வருடன் இணைய முடியவில்லை.',
+    'te-IN': 'సర్వర్‌తో కనెక్ట్ కాలేకపోయాము.',
+    'bn-IN': 'সার্ভারের সাথে সংযোগ করা যায়নি।',
+    'mr-IN': 'सर्व्हरशी संपर्क होऊ शकला नाही.'
+  };
+  const offlineFallbackReply: Record<LanguageCode, string> = {
+    'ml-IN': 'ഇപ്പോൾ പരിശോധിക്കാൻ കഴിയുന്നില്ല. ഒന്നും പങ്കുവെക്കരുത്.',
+    'or-IN': 'ଏବେ ଯାଞ୍ଚ କରିହେଉନାହିଁ। କିଛି ବି ସେୟାର କରନ୍ତୁ ନାହିଁ।',
+    'hi-IN': 'अभी जाँच नहीं हो पा रही है। किसी को कोई जानकारी या ओटीपी न दें।',
+    'ta-IN': 'இப்போது சரிபார்க்க முடியவில்லை. எதையும் பகிராதீர்கள்.',
+    'te-IN': 'ఇప్పుడు చెక్ చేయలేకపోతున్నాము. ఏ సమాచారం పంచుకోవద్దు.',
+    'bn-IN': 'এখন যাচাই করা যাচ্ছে না। কাউকে কোনো তথ্য দেবেন না।',
+    'mr-IN': 'आत्ता तपासता येत नाही. कोणतीही माहिती शेअर करू नका.'
+  };
+
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
       verdict: 'SUSPICIOUS',
-      reason: 'Internet is offline. Cannot verify scam status.',
-      spokenReply: 'I cannot check now. Do not share anything.'
+      riskScore: 50,
+      scamType: '',
+      redFlags: [],
+      reason: offlineFallbackReason[language] || offlineFallbackReason['hi-IN'],
+      spokenReply: offlineFallbackReply[language] || offlineFallbackReply['hi-IN']
     };
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  const timeoutId = setTimeout(() => controller.abort(), 28000);
 
   try {
     const res = await fetch('/api/scam-check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, language }),
+      body: JSON.stringify({ message, language, speechRate }),
       signal: controller.signal
     });
     clearTimeout(timeoutId);
 
     if (res.ok) {
-      return await res.json();
+      const data = await res.json();
+      return {
+        verdict: data.verdict || 'SUSPICIOUS',
+        riskScore: typeof data.riskScore === 'number' ? data.riskScore : 50,
+        scamType: data.scamType || '',
+        redFlags: Array.isArray(data.redFlags) ? data.redFlags : [],
+        reason: data.reason || '',
+        spokenReply: data.spokenReply || ''
+      };
     }
   } catch (err) {
     clearTimeout(timeoutId);
@@ -91,8 +132,11 @@ export async function checkScam(
 
   return {
     verdict: 'SUSPICIOUS',
-    reason: 'Could not connect to verification server.',
-    spokenReply: 'I cannot check now. Do not share anything.'
+    riskScore: 50,
+    scamType: '',
+    redFlags: [],
+    reason: offlineFallbackReason[language] || offlineFallbackReason['hi-IN'],
+    spokenReply: offlineFallbackReply[language] || offlineFallbackReply['hi-IN']
   };
 }
 
@@ -101,6 +145,7 @@ export async function explainDocument(params: {
   mimeType?: string;
   presetId?: DocumentPresetId;
   language: LanguageCode;
+  speechRate?: SpeechRatePref;
 }): Promise<DocumentExplanation> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 20000);
@@ -137,10 +182,12 @@ export async function transcribeAndClassify(
   audioBlob: Blob,
   language: LanguageCode,
   pendingAction?: string | null,
-  context?: CloudContextPayload
+  context?: CloudContextPayload,
+  acousticMeta?: AcousticMeta,
+  speechRate?: SpeechRatePref
 ): Promise<ClassificationResult | null> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 20000);
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
 
   try {
     const audioBase64 = await blobToBase64(audioBlob);
@@ -155,7 +202,9 @@ export async function transcribeAndClassify(
         mimeType: cleanMime,
         language,
         pendingAction: pendingAction || null,
-        context
+        acousticMeta: acousticMeta || undefined,
+        context,
+        speechRate
       }),
       signal: controller.signal
     });
@@ -171,6 +220,9 @@ export async function transcribeAndClassify(
           language: data.language || language,
           reply: data.reply || '',
           engine: 'gemini',
+          model: data.model,
+          detectedTone: data.detectedTone,
+          rescueApplied: data.rescueApplied,
           sttEngine: data.sttEngine || 'gemini-audio',
           keyConfigured: Boolean(data.keyConfigured),
           transcript: data.transcript || ''
@@ -253,6 +305,9 @@ export async function classifyIntent(
           language: data.language || language,
           reply: data.reply || '',
           engine: 'gemini',
+          model: data.model,
+          detectedTone: data.detectedTone,
+          rescueApplied: data.rescueApplied,
           sttEngine: 'browser-stt',
           keyConfigured: true,
           transcript: data.transcript || transcript

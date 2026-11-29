@@ -11,6 +11,19 @@ import {
   PRESET_DOCUMENT_EXPLANATIONS,
   ServerPresetId
 } from './documentsData';
+import {
+  buildSarvamPromptKeyterms,
+  getDialectProfile
+} from './languageKnowledge';
+import {
+  analyzeScamDetective,
+  looksLikeMostlyEnglish,
+  rescueAndValidateIntent
+} from './detective';
+import {
+  DEFAULT_SERVER_DEMO_PRESCRIPTIONS,
+  normalizeExtractedSchedules
+} from './prescriptionExtractor';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,8 +34,23 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
 
-// Track latest non-secret server diagnostic error for the Debug Inspector
+// Track latest non-secret server diagnostic error & active classification model
 let lastServerError: string | null = null;
+let lastUsedClassificationModel: string | null = null;
+
+function getClassificationModels(): string[] {
+  const envModel = process.env.GEMINI_MODEL?.trim();
+  const baseOrder = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+  // Ignore older/lite overrides so gemini-3.8-flash is tried first unless pinned to another non-lite model
+  if (
+    envModel &&
+    !envModel.toLowerCase().includes('lite') &&
+    envModel !== 'gemini-3.8-flash'
+  ) {
+    return Array.from(new Set([envModel, ...baseOrder]));
+  }
+  return baseOrder;
+}
 
 function sanitizeError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || 'Unknown error');
@@ -62,13 +90,13 @@ function isSarvamKeySet(): boolean {
   return isValidKey(process.env.SARVAM_API_KEY);
 }
 
-// Server-side in-memory LRU TTS cache (max 80 entries, keyed by language|speechRate|text)
+// Server-side in-memory LRU TTS cache (max 100 entries, keyed by language|speechRate|text)
 interface TtsCacheEntry {
   buffer: Buffer;
   contentType: string;
   engine: string;
 }
-const TTS_CACHE_MAX = 80;
+const TTS_CACHE_MAX = 100;
 const ttsCache = new Map<string, TtsCacheEntry>();
 
 function getCachedTts(key: string): TtsCacheEntry | null {
@@ -90,53 +118,45 @@ function setCachedTts(key: string, entry: TtsCacheEntry): void {
   ttsCache.set(key, entry);
 }
 
-const LANGUAGE_META: Record<
-  string,
-  { name: string; script: string; honorificNote: string; sarvamCode: string }
-> = {
-  'hi-IN': {
-    name: 'Hindi',
-    script: 'Devanagari (हिन्दी)',
-    honorificNote: 'Use warm, respectful आप phrasing.',
-    sarvamCode: 'hi-IN'
-  },
-  'ta-IN': {
-    name: 'Tamil',
-    script: 'Tamil (தமிழ்)',
-    honorificNote: 'Use warm, respectful நீங்கள் phrasing.',
-    sarvamCode: 'ta-IN'
-  },
-  'te-IN': {
-    name: 'Telugu',
-    script: 'Telugu (తెలుగు)',
-    honorificNote: 'Use warm, respectful మీరు phrasing.',
-    sarvamCode: 'te-IN'
-  },
-  'bn-IN': {
-    name: 'Bengali',
-    script: 'Bengali (বাংলা)',
-    honorificNote: 'Use warm, respectful আপনি phrasing.',
-    sarvamCode: 'bn-IN'
-  },
-  'mr-IN': {
-    name: 'Marathi',
-    script: 'Devanagari (मराठी)',
-    honorificNote: 'Use warm, respectful तुम्ही/आपण phrasing.',
-    sarvamCode: 'mr-IN'
-  },
-  'or-IN': {
-    name: 'Odia',
-    script: 'Odia (ଓଡ଼ିଆ)',
-    honorificNote: 'Use respectful ଆପଣ/ତୁମେ phrasing.',
-    sarvamCode: 'od-IN' // Sarvam requires od-IN for Odia
-  },
-  'ml-IN': {
-    name: 'Malayalam',
-    script: 'Malayalam (മലയാളം)',
-    honorificNote: 'Use respectful നിങ്ങൾ/ചേച്ചി/അമ്മേ-friendly polite phrasing.',
-    sarvamCode: 'ml-IN'
+// In-flight TTS deduplication & shared chunking aligned with client pipelining
+const ttsInFlight = new Map<string, Promise<TtsCacheEntry | null>>();
+let geminiTtsPlainMode = false;
+
+function splitIntoSpeechChunks(text: string): string[] {
+  const clean = text.trim().replace(/\s+/g, ' ');
+  if (!clean) return [];
+  const rawParts = clean
+    .split(/(?<=[।.?!])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (rawParts.length <= 1) return [clean];
+
+  const grouped: string[] = [];
+  let buffer = '';
+  for (const part of rawParts) {
+    buffer = buffer ? `${buffer} ${part}` : part;
+    if (buffer.length >= 18) {
+      grouped.push(buffer);
+      buffer = '';
+    }
   }
-};
+  if (buffer) {
+    if (grouped.length > 0) {
+      grouped[grouped.length - 1] = `${grouped[grouped.length - 1]} ${buffer}`;
+    } else {
+      grouped.push(buffer);
+    }
+  }
+  if (grouped.length > 3) {
+    return [...grouped.slice(0, 2), grouped.slice(2).join(' ')];
+  }
+  return grouped;
+}
+
+function firstSentenceOf(text?: string | null): string {
+  if (!text || typeof text !== 'string') return '';
+  return splitIntoSpeechChunks(text)[0] || '';
+}
 
 // Microsoft Neural Voice map
 const NEURAL_VOICES: Record<string, string> = {
@@ -202,6 +222,8 @@ const ALLOWED_INTENTS = new Set([
   'no',
   'log_medicine',
   'check_medicine',
+  'log_water',
+  'check_water',
   'explain_document',
   'sos_help',
   'speak_slower',
@@ -256,17 +278,45 @@ async function callGeminiWithFallback(
   rawKey: string,
   contextTag: string
 ): Promise<any | null> {
+  const expectsJson = payload?.generationConfig?.responseMimeType === 'application/json';
+
   for (const model of models) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${rawKey}`;
       const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(12000)
       });
 
       if (resp.ok) {
-        return await resp.json();
+        const json = await resp.json();
+        const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (expectsJson) {
+          if (!rawText || typeof rawText !== 'string') {
+            recordServerError(`${contextTag} (${model})`, 'Empty JSON response part');
+            continue;
+          }
+          try {
+            parseJsonSafe(rawText);
+          } catch (jsonErr) {
+            recordServerError(`${contextTag} (${model})`, jsonErr);
+            continue;
+          }
+        }
+
+        if (
+          contextTag.includes('Intent') ||
+          contextTag.includes('STT') ||
+          contextTag.includes('Classify')
+        ) {
+          lastUsedClassificationModel = model;
+        }
+        if (json && typeof json === 'object') {
+          json._usedModel = model;
+        }
+        return json;
       }
 
       const errText = await resp.text();
@@ -293,7 +343,8 @@ async function fetchGoogleTTS(text: string, language: string): Promise<Buffer | 
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-      }
+      },
+      signal: AbortSignal.timeout(6000)
     });
     if (res.ok) {
       const arrayBuf = await res.arrayBuffer();
@@ -308,241 +359,411 @@ async function fetchGoogleTTS(text: string, language: string): Promise<Buffer | 
   return null;
 }
 
+const edgeTtsPool = new Map<string, Promise<MsEdgeTTS>>();
+const edgeUnsupportedVoices = new Set<string>();
+let edgeConnectionBackoffUntil = 0;
+let geminiTtsRateLimitedUntil = 0;
+
+async function acquireEdgeClient(voiceName: string, timeoutMs = 2200): Promise<MsEdgeTTS> {
+  const existing = edgeTtsPool.get(voiceName);
+  if (existing) {
+    return existing;
+  }
+
+  const initPromise = (async () => {
+    const tts = new MsEdgeTTS({ connectionTimeoutMs: timeoutMs });
+    await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    return tts;
+  })();
+
+  edgeTtsPool.set(voiceName, initPromise);
+  try {
+    return await initPromise;
+  } catch (err) {
+    edgeTtsPool.delete(voiceName);
+    throw err;
+  }
+}
+
+function evictEdgeClient(voiceName: string, failedPromise?: Promise<MsEdgeTTS>): void {
+  const cur = edgeTtsPool.get(voiceName);
+  if (!cur || (failedPromise && cur !== failedPromise)) return;
+  edgeTtsPool.delete(voiceName);
+  void cur
+    .then((tts) => {
+      try {
+        tts.close();
+      } catch {
+        // Ignore close error
+      }
+    })
+    .catch(() => {});
+}
+
+async function runEdgeStreamWithClient(
+  tts: MsEdgeTTS,
+  text: string,
+  rate: string,
+  timeoutMs: number
+): Promise<Buffer> {
+  let streamRef: any = null;
+  const streamPromise = (async () => {
+    const streamResult = await tts.toStream(text, { rate });
+    const audioStream = (streamResult as any).audioStream || streamResult;
+    streamRef = audioStream;
+    const chunks: Buffer[] = [];
+    return await new Promise<Buffer>((resolve, reject) => {
+      audioStream.on('data', (chunk: Buffer) => chunks.push(chunk));
+      audioStream.on('end', () => resolve(Buffer.concat(chunks)));
+      audioStream.on('error', (err: any) => reject(err));
+    });
+  })();
+
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      streamPromise,
+      new Promise<Buffer>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          try {
+            streamRef?.destroy?.();
+          } catch {
+            // Ignore stream destroy errors
+          }
+          reject(new Error(`Edge TTS ${timeoutMs}ms timeout`));
+        }, timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+  }
+}
+
 async function fetchEdgeTTS(
   text: string,
   voiceName: string,
   speechRate: 'normal' | 'slow' = 'normal'
 ): Promise<Buffer | null> {
-  try {
-    const tts = new MsEdgeTTS({ connectionTimeoutMs: 4000 });
-    await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const rate = speechRate === 'slow' ? '-25%' : '-10%';
-    const streamResult = await tts.toStream(text, { rate });
-    const audioStream = (streamResult as any).audioStream || streamResult;
+  if (edgeUnsupportedVoices.has(voiceName) || Date.now() < edgeConnectionBackoffUntil) {
+    return null;
+  }
 
-    const chunks: Buffer[] = [];
-    const edgeBuffer = await new Promise<Buffer>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Edge TTS stream timeout')), 6500);
-      audioStream.on('data', (chunk: Buffer) => chunks.push(chunk));
-      audioStream.on('end', () => {
-        clearTimeout(timeout);
-        resolve(Buffer.concat(chunks));
-      });
-      audioStream.on('error', (err: any) => {
-        clearTimeout(timeout);
-        reject(err);
-      });
-    });
+  const rate = speechRate === 'slow' ? '-25%' : '-8%';
+  const deadlineAt = Date.now() + 3500;
 
-    if (edgeBuffer.length > 1000) {
-      return edgeBuffer;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 400) break;
+
+    let clientPromise: Promise<MsEdgeTTS> | undefined;
+    try {
+      clientPromise = acquireEdgeClient(voiceName, Math.min(2200, remainingMs));
+      let tts = await Promise.race([
+        clientPromise,
+        new Promise<MsEdgeTTS>((_, reject) =>
+          setTimeout(() => reject(new Error('Edge TTS connect timeout')), remainingMs)
+        )
+      ]);
+      const wsState = (tts as any)?._ws?.readyState;
+      if (typeof wsState === 'number' && wsState > 1) {
+        evictEdgeClient(voiceName, clientPromise);
+        clientPromise = acquireEdgeClient(voiceName, Math.min(2200, deadlineAt - Date.now()));
+        tts = await clientPromise;
+      }
+      const leftMs = deadlineAt - Date.now();
+      if (leftMs <= 300) break;
+      const edgeBuffer = await runEdgeStreamWithClient(tts, text, rate, leftMs);
+      if (edgeBuffer && edgeBuffer.length > 1000) {
+        return edgeBuffer;
+      }
+      break;
+    } catch (err: any) {
+      const msg = String(err?.message || err || '');
+      if (clientPromise) evictEdgeClient(voiceName, clientPromise);
+      if (/no turn\.end received/i.test(msg)) {
+        edgeUnsupportedVoices.add(voiceName);
+        recordServerError(`Edge TTS (${voiceName})`, err);
+        break;
+      }
+      if (/timed out|timeout|econnreset|socket/i.test(msg)) {
+        edgeConnectionBackoffUntil = Date.now() + 15000;
+        recordServerError(`Edge TTS (${voiceName})`, err);
+        break;
+      }
+      if (attempt === 1 || deadlineAt - Date.now() <= 900) {
+        recordServerError(`Edge TTS (${voiceName})`, err);
+        break;
+      }
     }
-  } catch (err) {
-    recordServerError(`Edge TTS (${voiceName})`, err);
   }
   return null;
 }
 
-function getLocalizedScamReason(
-  verdict: 'SCAM' | 'SUSPICIOUS' | 'SAFE',
-  language: string
-): string {
-  if (verdict === 'SCAM') {
-    switch (language) {
-      case 'ml-IN':
-        return 'വ്യാജ കെ.വൈ.സി / ഒ.ടി.പി അല്ലെങ്കിൽ ഭീഷണി ലിങ്ക് വഴി പണം തട്ടാനുള്ള ശ്രമമാണ്.';
-      case 'or-IN':
-        return 'ନକଲି କେୱାଇସି, ଓଟିପି କିମ୍ବା ଭୟ ଦେଖାଇ ଠକେଇ କରିବାକୁ ଚେଷ୍ଟା କରାଯାଉଛି।';
-      case 'ta-IN':
-        return 'போலி கேஒய்சி, ஓடிபி அல்லது மிரட்டல் லிங்க் மூலம் மோசடி செய்ய முயற்சி.';
-      case 'te-IN':
-        return 'నకిలీ కేవైసీ, ఓటీపీ లేదా బెదిరింపు లింక్ ద్వారా మోసం చేసే ప్రయత్నం.';
-      case 'bn-IN':
-        return 'ভুয়ো কেওয়াইসি, ওটিপি বা ভয় দেখিয়ে জালিয়াতির চেষ্টা করা হচ্ছে।';
-      case 'mr-IN':
-        return 'बनावट केवायसी, ओटीपी किंवा भीती दाखवून फसवणूक करण्याचा प्रयत्न आहे.';
-      case 'hi-IN':
-      default:
-        return 'नकली केवाईसी, ओटीपी या धमकी भरे लिंक के ज़रिए धोखाधड़ी की कोशिश है।';
-    }
+async function synthesizeTts(
+  cleanText: string,
+  langKey: string,
+  rateMode: 'normal' | 'slow' = 'normal'
+): Promise<{ entry: TtsCacheEntry | null; cacheStatus: 'HIT' | 'MISS' }> {
+  const trimmed = cleanText.trim();
+  if (!trimmed) return { entry: null, cacheStatus: 'MISS' };
+
+  const cacheKey = `${langKey}|${rateMode}|${trimmed}`;
+  const cached = getCachedTts(cacheKey);
+  if (cached) {
+    return { entry: cached, cacheStatus: 'HIT' };
   }
-  if (verdict === 'SUSPICIOUS') {
-    switch (language) {
-      case 'ml-IN':
-        return 'സംശയാസ്പദമായ വിവരങ്ങളോ ലിങ്കോ ഇതിൽ അടങ്ങിയിട്ടുണ്ട്.';
-      case 'or-IN':
-        return 'ଏଥିରେ ସନ୍ଦେହଜନକ ଲିଙ୍କ୍ କିମ୍ବା ଅଜଣା ଦାବି ରହିଛି।';
-      case 'ta-IN':
-        return 'இதில் சந்தேகத்திற்கிடமான தகவல் அல்லது லிங்க் உள்ளது.';
-      case 'te-IN':
-        return 'ఇందులో అనుమానాస్పద సమాచారం లేదా లింక్ ఉంది.';
-      case 'bn-IN':
-        return 'এতে সন্দেহজনক তথ্য বা লিঙ্ক রয়েছে।';
-      case 'mr-IN':
-        return 'यामध्ये संशयास्पद माहिती किंवा लिंक आहे.';
-      case 'hi-IN':
-      default:
-        return 'इसमें संदिग्ध जानकारी या अनजान लिंक शामिल है।';
-    }
+
+  const existingFlight = ttsInFlight.get(cacheKey);
+  if (existingFlight) {
+    const entry = await existingFlight;
+    return { entry, cacheStatus: entry ? 'HIT' : 'MISS' };
   }
-  switch (language) {
-    case 'ml-IN':
-      return 'സാധാരണ ഇടപാട് അല്ലെങ്കിൽ കുടുംബ സന്ദേശം പോലെ തോന്നുന്നു.';
-    case 'or-IN':
-      return 'ଏହା ସାଧାରଣ ବ୍ୟାଙ୍କ ସୂଚନା କିମ୍ବା ପରିବାର ବାର୍ତ୍ତା ପରି ଲାଗୁଛି।';
-    case 'ta-IN':
-      return 'இது சாதாரண வங்கி அறிவிப்பு அல்லது குடும்ப செய்தி போல் தெரிகிறது.';
-    case 'te-IN':
-      return 'ఇది సాధారణ బ్యాంక్ సమాచారం లేదా కుటుంబ సందేశంలా ఉంది.';
-    case 'bn-IN':
-      return 'এটি সাধারণ লেনদেন বা পরিবারের বার্তার মতো মনে হচ্ছে।';
-    case 'mr-IN':
-      return 'हा नेहमीचा व्यवहार किंवा कुटुंबाचा सुरक्षित मेसेज वाटतो.';
-    case 'hi-IN':
-    default:
-      return 'यह सामान्य लेन-देन या परिवार का सुरक्षित संदेश लग रहा है।';
+
+  const meta = getDialectProfile(langKey);
+
+  const synthPromise = (async (): Promise<TtsCacheEntry | null> => {
+    // PRIORITY 1: Sarvam AI bulbul:v4-flash (sub-300ms) -> bulbul:v3
+    if (isSarvamKeySet()) {
+      const sarvamKey = process.env.SARVAM_API_KEY!.trim();
+      const sarvamModels = [
+        { model: 'bulbul:v4-flash', engine: 'sarvam-bulbul-v4-flash' },
+        { model: 'bulbul:v3', engine: 'sarvam-bulbul-v3' }
+      ];
+      const langCodesToTry = langKey === 'or-IN' ? ['od-IN', 'or-IN'] : [meta.sarvamCode];
+
+      for (const sm of sarvamModels) {
+        for (const code of langCodesToTry) {
+          try {
+            const resp = await fetch('https://api.sarvam.ai/text-to-speech', {
+              method: 'POST',
+              headers: {
+                'api-subscription-key': sarvamKey,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                text: trimmed,
+                target_language_code: code,
+                model: sm.model,
+                speaker: 'ritu',
+                pace: rateMode === 'slow' ? 0.72 : 0.88,
+                speech_sample_rate: 24000,
+                output_audio_codec: 'mp3'
+              }),
+              signal: AbortSignal.timeout(4500)
+            });
+
+            if (resp.ok) {
+              const data = await resp.json();
+              const b64 = data?.audios?.[0];
+              if (b64) {
+                const audioBuf = Buffer.from(b64, 'base64');
+                if (audioBuf.length > 1000) {
+                  const entry: TtsCacheEntry = {
+                    buffer: audioBuf,
+                    contentType: 'audio/mpeg',
+                    engine: sm.engine
+                  };
+                  setCachedTts(cacheKey, entry);
+                  return entry;
+                }
+              }
+            } else {
+              const errBody = await resp.text();
+              recordServerError(`Sarvam TTS (${sm.model}/${code})`, `HTTP ${resp.status} ${errBody}`);
+              if (resp.status === 400) continue;
+              break;
+            }
+          } catch (err) {
+            recordServerError(`Sarvam TTS (${sm.model})`, err);
+            break;
+          }
+        }
+      }
+    }
+
+    // PRIORITY 2: msedge-tts Native Indian Neural Voices (~350-600ms, 3.5s strict timeout)
+    const voiceName = NEURAL_VOICES[langKey] || 'hi-IN-SwaraNeural';
+    const edgeBuffer = await fetchEdgeTTS(trimmed, voiceName, rateMode);
+    if (edgeBuffer && edgeBuffer.length > 1000) {
+      const entry: TtsCacheEntry = {
+        buffer: edgeBuffer,
+        contentType: 'audio/mpeg',
+        engine: 'msedge-tts'
+      };
+      setCachedTts(cacheKey, entry);
+      return entry;
+    }
+
+    // PRIORITY 3: Gemini Native TTS fallback (caches geminiTtsPlainMode after any 400)
+    if (isGeminiKeySet()) {
+      const rawKey = process.env.GEMINI_API_KEY!.trim();
+      const ttsModels =
+        Date.now() < geminiTtsRateLimitedUntil
+          ? ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts']
+          : ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+      const paceStyle =
+        rateMode === 'slow' ? 'very slow, extra clear, unhurried' : 'clear measured pace';
+      const styleDesc = `warm, calm, gentle, loving Indian family member voice, ${paceStyle}, authentic native accent`;
+
+      for (const model of ttsModels) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${rawKey}`;
+
+        const allAttempts = [
+          {
+            label: 'speechMetadata+voice',
+            body: {
+              contents: [
+                {
+                  role: 'user',
+                  parts: [{ text: trimmed, speechMetadata: { style: styleDesc } }]
+                }
+              ],
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: { voiceConfig: { voice: 'Kore' } }
+              }
+            }
+          },
+          {
+            label: 'prebuiltVoiceConfig',
+            body: {
+              contents: [
+                {
+                  role: 'user',
+                  parts: [{ text: trimmed }]
+                }
+              ],
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } }
+                }
+              }
+            }
+          }
+        ];
+
+        const attemptPayloads = geminiTtsPlainMode ? [allAttempts[1]] : allAttempts;
+
+        for (let i = 0; i < attemptPayloads.length; i++) {
+          const attempt = attemptPayloads[i];
+          try {
+            const resp = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(attempt.body),
+              signal: AbortSignal.timeout(8000)
+            });
+
+            if (resp.ok) {
+              const data = await resp.json();
+              const parts = data?.candidates?.[0]?.content?.parts || [];
+              const inlineData = parts.find((p: any) => p?.inlineData?.data)?.inlineData;
+
+              if (inlineData?.data) {
+                const rawAudio = Buffer.from(inlineData.data, 'base64');
+                const mimeLower = (inlineData.mimeType || '').toLowerCase();
+
+                const isRiffWav =
+                  rawAudio.length >= 12 &&
+                  rawAudio.subarray(0, 4).toString('ascii') === 'RIFF' &&
+                  rawAudio.subarray(8, 12).toString('ascii') === 'WAVE';
+
+                const isMp3 =
+                  (rawAudio.length >= 3 && rawAudio.subarray(0, 3).toString('ascii') === 'ID3') ||
+                  (rawAudio.length >= 2 && rawAudio[0] === 0xff && (rawAudio[1] & 0xe0) === 0xe0);
+
+                let outputBuffer: Buffer;
+                let contentType: string;
+
+                if (isRiffWav) {
+                  outputBuffer = rawAudio;
+                  contentType = 'audio/wav';
+                } else if (isMp3 || mimeLower.includes('mp3') || mimeLower.includes('mpeg')) {
+                  outputBuffer = rawAudio;
+                  contentType = 'audio/mpeg';
+                } else {
+                  const rateMatch = mimeLower.match(/rate=(\d+)/);
+                  const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+                  outputBuffer = wrapPcmWithWavHeader(rawAudio, sampleRate, 1, 16);
+                  contentType = 'audio/wav';
+                }
+
+                if (outputBuffer.length > 1000) {
+                  const entry: TtsCacheEntry = {
+                    buffer: outputBuffer,
+                    contentType,
+                    engine: 'gemini-3.8-tts'
+                  };
+                  setCachedTts(cacheKey, entry);
+                  return entry;
+                }
+              }
+              recordServerError(`Gemini TTS (${model})`, 'Response contained no valid audio bytes');
+              break;
+            } else {
+              const errBody = await resp.text();
+              recordServerError(
+                `Gemini TTS (${model}/${attempt.label})`,
+                `HTTP ${resp.status} ${errBody}`
+              );
+              if (resp.status === 400 && attempt.label === 'speechMetadata+voice') {
+                geminiTtsPlainMode = true;
+                continue;
+              }
+              if (resp.status === 429 && model === 'gemini-3.8-flash-tts') {
+                geminiTtsRateLimitedUntil = Date.now() + 60000;
+              }
+              break;
+            }
+          } catch (err) {
+            recordServerError(`Gemini TTS (${model}/${attempt.label})`, err);
+            break;
+          }
+        }
+      }
+    }
+
+    // PRIORITY 4: Google Translate TTS final fallback (never English/Hindi fallback for Odia)
+    const googleBuffer = await fetchGoogleTTS(trimmed, langKey);
+    if (googleBuffer && googleBuffer.length > 1000) {
+      const entry: TtsCacheEntry = {
+        buffer: googleBuffer,
+        contentType: 'audio/mpeg',
+        engine: 'google-tts'
+      };
+      setCachedTts(cacheKey, entry);
+      return entry;
+    }
+
+    return null;
+  })();
+
+  ttsInFlight.set(cacheKey, synthPromise);
+  try {
+    const entry = await synthPromise;
+    return { entry, cacheStatus: 'MISS' };
+  } finally {
+    ttsInFlight.delete(cacheKey);
   }
 }
 
-// Local heuristic scam detection engine (zero-key offline engine)
-function scoreScamOffline(
-  messageText: string,
-  sender: string,
-  language: string
-): {
-  verdict: 'SCAM' | 'SUSPICIOUS' | 'SAFE';
-  reason: string;
-  spokenReply: string;
-} {
-  const lower = (messageText + ' ' + sender).toLowerCase();
-  let score = 0;
-
-  if (/digital arrest|police.*video|police.*call|\bcbi\b|\bncb\b|customs.*parcel|arrest warrant|trai.*disconnect|aadhaar.*block|sim.*block|money laundering/i.test(lower)) {
-    score += 3;
-  }
-
-  if (/urgent|immediately|within 2 hours|in 2 hours|account.*block|deactivat|suspended|closed/i.test(lower)) {
-    score += 2;
-  }
-
-  if (/\botp\b|asking.*otp|share.*otp|6-digit otp|send.*otp|otp.*receive|enter otp|verify otp|upi.*pin|share.*pin/i.test(lower)) {
-    score += 3;
-  }
-
-  if (/http:\/\/|bit\.ly|tinyurl|\.in\/|-verify|-kyc|verify-now/i.test(lower)) {
-    score += 2;
-  }
-
-  if (/won rs|cashback|lottery|congratulations|claim reward|50,000/i.test(lower)) {
-    score += 2;
-  }
-
-  if (/kyc.*expired|update.*kyc|sbi.*kyc/i.test(lower)) {
-    score += 2;
-  }
-
-  let verdict: 'SCAM' | 'SUSPICIOUS' | 'SAFE' = 'SAFE';
-  if (score >= 3) {
-    verdict = 'SCAM';
-  } else if (score >= 1) {
-    verdict = 'SUSPICIOUS';
-  }
-
-  const reason = getLocalizedScamReason(verdict, language);
-
-  let spokenReply = '';
-  if (verdict === 'SCAM') {
-    switch (language) {
-      case 'ml-IN':
-        spokenReply =
-          'ഒ.ടി.പി പറയരുത്, പണം അയക്കരുത്. ഇതൊരു തട്ടിപ്പാണ്. പ്രിയയ്ക്ക് അറിയിപ്പ് അയച്ചു.';
-        break;
-      case 'or-IN':
-        spokenReply =
-          'ସାବଧାନ! ଏହା ଏକ ବିପଦପୂର୍ଣ୍ଣ ଠକେଇ ଅଟେ। କାହାକୁ ଓଟିପି ଦିଅନ୍ତୁ ନାହିଁ କିମ୍ବା ଲିଙ୍କ୍ ଖୋଲନ୍ତୁ ନାହିଁ। ପ୍ରିୟାଙ୍କୁ ଖବର ପଠାଯାଇଛି।';
-        break;
-      case 'ta-IN':
-        spokenReply =
-          'எச்சரிக்கை! இது ஒரு மோசடி செய்தி. ஓடிபி பகிராதீர்கள், லிங்க் தொடாதீர்கள். பிரியாவுக்கு எச்சரிக்கை அனுப்பப்பட்டுள்ளது.';
-        break;
-      case 'te-IN':
-        spokenReply =
-          'హెచ్చరిక! ఇది ప్రమాదకరమైన మోసం. ఓటీపీ ఎవరికీ చెప్పవద్దు. ప్రియాకు సమాచారం పంపాము.';
-        break;
-      case 'bn-IN':
-        spokenReply =
-          'সাবধান! এটি একটি জালিয়াতি বার্তা। কাউকে ওটিপি দেবেন না বা লিঙ্কে হাত দেবেন না। প্রিয়াকে সতর্কবার্তা পাঠানো হয়েছে।';
-        break;
-      case 'mr-IN':
-        spokenReply =
-          'सावधान! हा एक फसवणुकीचा मेसेज आहे. कोणालाही ओटीपी शेअर करू नका. प्रियाला अलर्ट पाठवला आहे.';
-        break;
-      case 'hi-IN':
-      default:
-        spokenReply =
-          'सावधान! यह एक ख़तरनाक फ्रॉड मैसेज है। किसी को ओटीपी मत बताइए और लिंक पर क्लिक मत कीजिए। प्रिया को अलर्ट भेज दिया गया है।';
-        break;
-    }
-  } else if (verdict === 'SUSPICIOUS') {
-    switch (language) {
-      case 'ml-IN':
-        spokenReply = 'എനിക്ക് ഉറപ്പില്ല. ഒന്നും പങ്കുവെക്കരുത്. പ്രിയയോട് ചോദിക്കൂ.';
-        break;
-      case 'or-IN':
-        spokenReply = 'ମୁଁ ନିଶ୍ଚିତ ନୁହେଁ। କିଛି ସେୟାର କରନ୍ତୁ ନାହିଁ। ପ୍ରିୟାଙ୍କୁ ପଚାରନ୍ତୁ।';
-        break;
-      case 'ta-IN':
-        spokenReply = 'எனக்கு சந்தேகமாக உள்ளது. எதையும் பகிராதீர்கள். பிரியாவிடம் கேளுங்கள்.';
-        break;
-      case 'te-IN':
-        spokenReply = 'నాకు అనుమానంగా ఉంది. ఏమీ పంచుకోవద్దు. ప్రియాని అడగండి.';
-        break;
-      case 'bn-IN':
-        spokenReply = 'আমি নিশ্চিত নই। কোনো তথ্য দেবেন না। প্রিয়াকে জিজ্ঞাসা করুন।';
-        break;
-      case 'mr-IN':
-        spokenReply = 'मला खात्री नाही. काहीही शेअर करू नका. आधी प्रियाला विचारा.';
-        break;
-      case 'hi-IN':
-      default:
-        spokenReply = 'मुझे संदेह है। कुछ भी शेयर मत कीजिए। पहले प्रिया से पूछ लीजिए।';
-        break;
-    }
-  } else {
-    switch (language) {
-      case 'ml-IN':
-        spokenReply = 'ഇത് സുരക്ഷിതമാണെന്ന് തോന്നുന്നു.';
-        break;
-      case 'or-IN':
-        spokenReply = 'ଏହି ମେସେଜ୍ ସୁରକ୍ଷିତ ଏବଂ ସାଧାରଣ ଜଣାପଡୁଛି।';
-        break;
-      case 'ta-IN':
-        spokenReply = 'இந்த செய்தி பாதுகாப்பாக தெரிகிறது.';
-        break;
-      case 'te-IN':
-        spokenReply = 'ఈ మెసేజ్ సురక్షితంగా కనిపిస్తోంది.';
-        break;
-      case 'bn-IN':
-        spokenReply = 'এই বার্তাটি নিরাপদ মনে হচ্ছে।';
-        break;
-      case 'mr-IN':
-        spokenReply = 'हा मेसेज सुरक्षित वाटत आहे.';
-        break;
-      case 'hi-IN':
-      default:
-        spokenReply = 'यह मैसेज सुरक्षित और सामान्य लग रहा है।';
-        break;
-    }
-  }
-
-  return { verdict, reason, spokenReply };
+function prewarmTtsReply(
+  replyText: string | undefined | null,
+  language: string,
+  speechRate?: string
+): void {
+  const firstChunk = firstSentenceOf(replyText);
+  if (!firstChunk) return;
+  const rateMode: 'normal' | 'slow' = speechRate === 'slow' ? 'slow' : 'normal';
+  void synthesizeTts(firstChunk, language || 'hi-IN', rateMode).catch(() => {});
 }
 
 // Health check endpoint
 app.get('/api/health', (_req: Request, res: Response) => {
   const geminiConfigured = isGeminiKeySet();
   const sarvamConfigured = isSarvamKeySet();
-  const activeModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
+  const activeModel = lastUsedClassificationModel || getClassificationModels()[0];
 
   res.json({
     ok: true,
@@ -555,23 +776,19 @@ app.get('/api/health', (_req: Request, res: Response) => {
   });
 });
 
-// Mother-Tongue Scam Check Endpoint
+// Mother-Tongue Scam Check Endpoint (Hybrid Gemini + Scam Detective)
 app.post('/api/scam-check', async (req: Request, res: Response) => {
   const { message, language } = req.body || {};
   const messageText = typeof message === 'string' ? message : message?.text || '';
   const sender = typeof message === 'object' ? message?.sender || '' : '';
   const langKey = language || 'hi-IN';
-  const meta = LANGUAGE_META[langKey] || LANGUAGE_META['hi-IN'];
+  const meta = getDialectProfile(langKey);
+
+  const detective = analyzeScamDetective(messageText, sender, langKey);
 
   if (isGeminiKeySet()) {
     const rawKey = process.env.GEMINI_API_KEY!.trim();
-    const models = Array.from(
-      new Set([
-        process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash',
-        'gemini-3.8-flash',
-        'gemini-3.5-flash-lite'
-      ])
-    );
+    const models = getClassificationModels();
 
     const promptText = `
 You are the Scam Detection Shield for "Smriti", protecting Indian seniors (60+) from digital fraud.
@@ -579,18 +796,21 @@ Sender: "${sender}"
 Message: "${messageText}"
 Target User Language: ${meta.name} (${langKey}), Native Script: ${meta.script}.
 
-Analyze the message strictly for:
-1. Fake KYC expiration threats.
-2. OTP/PIN theft or requests to share codes.
-3. Electricity bill/cashback/lottery scams.
-4. Unofficial HTTP/shortened phishing links.
-5. Legitimate bank transaction alerts (with masked A/c XX4821 and official helpline), genuine delivery updates, or family messages.
+Analyze strictly for:
+1. Digital Arrest / Police / CBI / NCB / Customs / Aadhaar parcel impersonation calls.
+2. Fake KYC / PAN / Bank account / Electricity bill disconnection fear-urgency traps.
+3. OTP / UPI PIN / QR / AnyDesk / TeamViewer / QuickSupport screen-share theft.
+4. Fake family emergency ("son/daughter accident, send money") or KBC/lottery prize fee fraud.
+5. Safe signals: masked bank alerts (A/c XX4821, 1800 helpline), normal family updates, doctor appointments without payment links.
 
 Output strictly JSON:
 {
   "verdict": "SCAM" | "SUSPICIOUS" | "SAFE",
-  "reason": string (short 1 clear sentence in PURE ${meta.script} explaining why — NEVER use English prose if the target language is not English),
-  "spokenReply": string (warm, clear, urgent if SCAM, max 2 short sentences in PURE ${meta.script} script ONLY — no English prose unless saying OTP in native phonetics. ${meta.honorificNote})
+  "riskScore": number (0 to 100),
+  "scamType": string (concise scam category in PURE ${meta.script} — NEVER English prose),
+  "redFlags": string[] (2 to 3 short specific red-flag pills in PURE ${meta.script}),
+  "reason": string (1 clear sentence in PURE ${meta.script} — NEVER English prose),
+  "spokenReply": string (warm, clear, urgent if SCAM, max 2 short sentences in PURE ${meta.script}. ${meta.honorificNote})
 }
 `;
 
@@ -608,10 +828,55 @@ Output strictly JSON:
     if (rawText) {
       try {
         const parsed = parseJsonSafe(rawText);
+        let verdict: 'SCAM' | 'SUSPICIOUS' | 'SAFE' =
+          parsed.verdict === 'SCAM' || parsed.verdict === 'SUSPICIOUS' || parsed.verdict === 'SAFE'
+            ? parsed.verdict
+            : detective.verdict;
+
+        // Hard safety floor: NEVER let Gemini downgrade a high-confidence Detective scam threat
+        if (detective.verdict === 'SCAM' && verdict !== 'SCAM') {
+          verdict = 'SCAM';
+        } else if (detective.verdict === 'SUSPICIOUS' && verdict === 'SAFE') {
+          verdict = 'SUSPICIOUS';
+        }
+
+        const parsedScore = typeof parsed.riskScore === 'number' ? parsed.riskScore : detective.riskScore;
+        const riskScore =
+          verdict === 'SCAM' ? Math.max(detective.riskScore, parsedScore, 75) : Math.max(0, Math.min(100, parsedScore));
+
+        const scamType =
+          typeof parsed.scamType === 'string' && parsed.scamType.trim() && !looksLikeMostlyEnglish(parsed.scamType)
+            ? parsed.scamType.trim()
+            : detective.scamType;
+
+        const parsedFlags = Array.isArray(parsed.redFlags)
+          ? parsed.redFlags
+              .filter((f: any) => typeof f === 'string' && f.trim() && !looksLikeMostlyEnglish(f))
+              .slice(0, 3)
+          : [];
+        const redFlags = parsedFlags.length > 0 ? parsedFlags : detective.redFlags;
+
+        const reason =
+          typeof parsed.reason === 'string' && parsed.reason.trim() && !looksLikeMostlyEnglish(parsed.reason)
+            ? parsed.reason.trim()
+            : detective.reason;
+
+        const spokenReply =
+          typeof parsed.spokenReply === 'string' &&
+          parsed.spokenReply.trim() &&
+          !looksLikeMostlyEnglish(parsed.spokenReply) &&
+          verdict === detective.verdict
+            ? parsed.spokenReply.trim()
+            : detective.spokenReply;
+
+        prewarmTtsReply(spokenReply, langKey, req.body?.speechRate);
         return res.json({
-          verdict: parsed.verdict || 'SAFE',
-          reason: parsed.reason || 'Analyzed via Gemini',
-          spokenReply: parsed.spokenReply || ''
+          verdict,
+          riskScore,
+          scamType,
+          redFlags,
+          reason,
+          spokenReply
         });
       } catch (parseErr) {
         recordServerError('Scam Check JSON Parse', parseErr);
@@ -619,21 +884,31 @@ Output strictly JSON:
     }
   }
 
-  const result = scoreScamOffline(messageText, sender, langKey);
-  return res.json(result);
+  prewarmTtsReply(detective.spokenReply, langKey, req.body?.speechRate);
+  return res.json(detective);
 });
 
 // Feature 2: Voice-First Prescription, Bill & Medicine Strip Explainer
 app.post('/api/explain-document', async (req: Request, res: Response) => {
   const { imageBase64, mimeType, presetId, language } = req.body || {};
   const langKey = language || 'hi-IN';
-  const meta = LANGUAGE_META[langKey] || LANGUAGE_META['hi-IN'];
+  const meta = getDialectProfile(langKey);
 
   // Fast preset path (works in BOTH Cloud AI & Zero-Key Offline Docker mode)
   if (presetId && PRESET_DOCUMENT_EXPLANATIONS[presetId as ServerPresetId]) {
     const byLang = PRESET_DOCUMENT_EXPLANATIONS[presetId as ServerPresetId];
     const explanation = byLang[langKey] || byLang['hi-IN'];
-    return res.json(explanation);
+    const extractedSchedules =
+      presetId === 'prescription'
+        ? DEFAULT_SERVER_DEMO_PRESCRIPTIONS
+        : presetId === 'medicine_strip'
+        ? [DEFAULT_SERVER_DEMO_PRESCRIPTIONS[0]]
+        : undefined;
+    prewarmTtsReply(explanation.summarySpoken, langKey, req.body?.speechRate);
+    return res.json({
+      ...explanation,
+      ...(extractedSchedules ? { extractedSchedules } : {})
+    });
   }
 
   if (imageBase64 && typeof imageBase64 === 'string') {
@@ -645,12 +920,7 @@ app.post('/api/explain-document', async (req: Request, res: Response) => {
     const rawKey = process.env.GEMINI_API_KEY!.trim();
     const cleanB64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
     const cleanMime = (mimeType || 'image/jpeg').split(';')[0].trim() || 'image/jpeg';
-    const models = Array.from(
-      new Set([
-        process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash',
-        'gemini-3.5-flash-lite'
-      ])
-    );
+    const models = getClassificationModels();
 
     const promptText = `
 You are Smriti, helping an Indian senior citizen (60+) understand a photo of a medicine strip, doctor prescription, or electricity/utility bill.
@@ -663,6 +933,18 @@ Look at the image carefully and output strictly JSON:
   "keyPoints": string[] (2 to 3 ultra-simple bullet points in ${meta.script}),
   "medicineKey": "bp_tablet" | "sugar_tablet" | "thyroid_tablet" | "heart_tablet" | "general_medicine" | null,
   "canSaveAsMedicine": boolean (true if it is a medicine strip or prescription),
+  "doctorName": string | null (doctor name printed on the prescription, if any),
+  "extractedSchedules": [
+    {
+      "medicineKey": "bp_tablet" | "sugar_tablet" | "thyroid_tablet" | "heart_tablet" | "general_medicine",
+      "medicineName": string (e.g. "Amlodipine 5mg" or "Metformin 500mg"),
+      "doctorName": string | null,
+      "patternCode": string (Indian Rx notation e.g. "1-0-0", "1-0-1", "1-1-1", "0-0-1", "OD", "BD", "TDS", "HS"),
+      "slots": [{ "label": "morning" | "afternoon" | "evening" | "night", "hour": number, "minute": number }],
+      "mealTiming": "before_food" | "after_food" | "empty_stomach" | "bedtime" | "anytime",
+      "notes": string | null
+    }
+  ] (extract EVERY prescribed medicine with exact Indian Rx timing 1-0-0 / 1-0-1 / OD / BD / TDS / HS / AC / PC / BBF; return [] for utility bills),
   "warning": string | null (optional short safety or expiry/dosage reminder in ${meta.script})
 }
 `;
@@ -693,12 +975,21 @@ Look at the image carefully and output strictly JSON:
     if (rawText) {
       try {
         const parsed = parseJsonSafe(rawText);
+        const docId = `scan_${Date.now()}`;
+        const extractedSchedules = normalizeExtractedSchedules(
+          parsed.extractedSchedules,
+          docId,
+          typeof parsed.doctorName === 'string' ? parsed.doctorName : undefined
+        );
+        const summarySpoken = parsed.summarySpoken || '';
+        prewarmTtsReply(summarySpoken, langKey, req.body?.speechRate);
         return res.json({
           title: parsed.title || 'Document Summary',
-          summarySpoken: parsed.summarySpoken || '',
+          summarySpoken,
           keyPoints: Array.isArray(parsed.keyPoints) ? parsed.keyPoints : [],
-          medicineKey: parsed.medicineKey || undefined,
-          canSaveAsMedicine: Boolean(parsed.canSaveAsMedicine),
+          medicineKey: parsed.medicineKey || extractedSchedules[0]?.medicineKey || undefined,
+          canSaveAsMedicine: Boolean(parsed.canSaveAsMedicine) || extractedSchedules.length > 0,
+          ...(extractedSchedules.length > 0 ? { extractedSchedules } : {}),
           warning: parsed.warning || undefined
         });
       } catch (parseErr) {
@@ -714,8 +1005,9 @@ Look at the image carefully and output strictly JSON:
   return res.status(400).json({ error: 'Provide presetId or imageBase64' });
 });
 
-// Native TTS Pipeline with Server-Side LRU Cache
+// Fast-First Native TTS Pipeline with Server-Side LRU Cache & In-Flight Deduplication
 app.post('/api/tts', async (req: Request, res: Response) => {
+  const startedAt = Date.now();
   const { text, language, speechRate } = req.body || {};
   if (!text || typeof text !== 'string' || !text.trim()) {
     return res.status(400).json({ error: 'Text is required' });
@@ -724,206 +1016,26 @@ app.post('/api/tts', async (req: Request, res: Response) => {
   const cleanText = text.trim();
   const langKey = language || 'hi-IN';
   const rateMode: 'normal' | 'slow' = speechRate === 'slow' ? 'slow' : 'normal';
-  const meta = LANGUAGE_META[langKey] || LANGUAGE_META['hi-IN'];
 
-  const cacheKey = `${langKey}|${rateMode}|${cleanText}`;
-  const cached = getCachedTts(cacheKey);
-  if (cached) {
-    res.setHeader('Content-Type', cached.contentType);
-    res.setHeader('Content-Length', cached.buffer.length);
-    res.setHeader('X-TTS-Engine', cached.engine);
-    res.setHeader('X-TTS-Cache', 'HIT');
-    return res.end(cached.buffer);
+  const { entry, cacheStatus } = await synthesizeTts(cleanText, langKey, rateMode);
+  const latencyMs = Math.max(1, Date.now() - startedAt);
+  res.setHeader('X-TTS-Latency-Ms', String(latencyMs));
+
+  if (entry) {
+    res.setHeader('Content-Type', entry.contentType);
+    res.setHeader('Content-Length', entry.buffer.length);
+    res.setHeader('X-TTS-Engine', entry.engine);
+    res.setHeader('X-TTS-Cache', cacheStatus);
+    return res.end(entry.buffer);
   }
 
-  const sendCachedAndEnd = (buffer: Buffer, contentType: string, engine: string) => {
-    setCachedTts(cacheKey, { buffer, contentType, engine });
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Length', buffer.length);
-    res.setHeader('X-TTS-Engine', engine);
-    res.setHeader('X-TTS-Cache', 'MISS');
-    return res.end(buffer);
-  };
-
-  // PRIORITY 1: Sarvam AI bulbul:v3
-  if (isSarvamKeySet()) {
-    const sarvamKey = process.env.SARVAM_API_KEY!.trim();
-    try {
-      const resp = await fetch('https://api.sarvam.ai/text-to-speech', {
-        method: 'POST',
-        headers: {
-          'api-subscription-key': sarvamKey,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          text: cleanText,
-          target_language_code: meta.sarvamCode,
-          model: 'bulbul:v3',
-          speaker: 'ritu',
-          pace: rateMode === 'slow' ? 0.72 : 0.85,
-          output_audio_codec: 'mp3'
-        })
-      });
-
-      if (resp.ok) {
-        const data = await resp.json();
-        const b64 = data?.audios?.[0];
-        if (b64) {
-          const audioBuf = Buffer.from(b64, 'base64');
-          if (audioBuf.length > 1000) {
-            return sendCachedAndEnd(audioBuf, 'audio/mpeg', 'sarvam-bulbul-v3');
-          }
-        }
-      } else {
-        const errBody = await resp.text();
-        recordServerError('Sarvam TTS', `HTTP ${resp.status} ${errBody}`);
-      }
-    } catch (err) {
-      recordServerError('Sarvam TTS', err);
-    }
-  }
-
-  // PRIORITY 2: Gemini 3.8 Native TTS (v1beta, NEVER put English instructions inside part.text!)
-  if (isGeminiKeySet()) {
-    const rawKey = process.env.GEMINI_API_KEY!.trim();
-    const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
-    const styleDesc =
-      rateMode === 'slow'
-        ? 'very slow, extra clear, unhurried, warm gentle native Indian voice speaking to an elderly person'
-        : 'warm, calm, gentle, slow and clear native Indian voice speaking to an elderly person';
-
-    for (const model of ttsModels) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${rawKey}`;
-
-      const attemptPayloads = [
-        {
-          label: 'speechMetadata+voice',
-          body: {
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: cleanText,
-                    speechMetadata: { style: styleDesc }
-                  }
-                ]
-              }
-            ],
-            generationConfig: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: { voice: 'Kore' }
-              }
-            }
-          }
-        },
-        {
-          label: 'prebuiltVoiceConfig',
-          body: {
-            contents: [
-              {
-                role: 'user',
-                parts: [{ text: cleanText }]
-              }
-            ],
-            generationConfig: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } }
-              }
-            }
-          }
-        }
-      ];
-
-      for (let i = 0; i < attemptPayloads.length; i++) {
-        const attempt = attemptPayloads[i];
-        try {
-          const resp = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(attempt.body)
-          });
-
-          if (resp.ok) {
-            const data = await resp.json();
-            const parts = data?.candidates?.[0]?.content?.parts || [];
-            const inlineData = parts.find((p: any) => p?.inlineData?.data)?.inlineData;
-
-            if (inlineData?.data) {
-              const rawAudio = Buffer.from(inlineData.data, 'base64');
-              const mimeLower = (inlineData.mimeType || '').toLowerCase();
-
-              const isRiffWav =
-                rawAudio.length >= 12 &&
-                rawAudio.subarray(0, 4).toString('ascii') === 'RIFF' &&
-                rawAudio.subarray(8, 12).toString('ascii') === 'WAVE';
-
-              const isMp3 =
-                (rawAudio.length >= 3 && rawAudio.subarray(0, 3).toString('ascii') === 'ID3') ||
-                (rawAudio.length >= 2 && rawAudio[0] === 0xff && (rawAudio[1] & 0xe0) === 0xe0);
-
-              let outputBuffer: Buffer;
-              let contentType: string;
-
-              if (isRiffWav) {
-                outputBuffer = rawAudio;
-                contentType = 'audio/wav';
-              } else if (isMp3 || mimeLower.includes('mp3') || mimeLower.includes('mpeg')) {
-                outputBuffer = rawAudio;
-                contentType = 'audio/mpeg';
-              } else {
-                const rateMatch = mimeLower.match(/rate=(\d+)/);
-                const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
-                outputBuffer = wrapPcmWithWavHeader(rawAudio, sampleRate, 1, 16);
-                contentType = 'audio/wav';
-              }
-
-              if (outputBuffer.length > 1000) {
-                return sendCachedAndEnd(outputBuffer, contentType, 'gemini-3.8-tts');
-              }
-            }
-            recordServerError(`Gemini TTS (${model})`, 'Response contained no valid audio bytes');
-            break;
-          } else {
-            const errBody = await resp.text();
-            recordServerError(`Gemini TTS (${model}/${attempt.label})`, `HTTP ${resp.status} ${errBody}`);
-            if (resp.status === 400 && i === 0) {
-              continue;
-            }
-            break;
-          }
-        } catch (err) {
-          recordServerError(`Gemini TTS (${model}/${attempt.label})`, err);
-          break;
-        }
-      }
-    }
-  }
-
-  // PRIORITY 3: Zero-key / Offline Fallbacks
-  const voiceName = NEURAL_VOICES[langKey] || 'hi-IN-SwaraNeural';
-  const edgeBuffer = await fetchEdgeTTS(cleanText, voiceName, rateMode);
-  if (edgeBuffer && edgeBuffer.length > 1000) {
-    return sendCachedAndEnd(edgeBuffer, 'audio/mpeg', 'edge-neural');
-  }
-
-  // Odia must NEVER fall back to Google Translate Hindi or English browser voice
-  if (langKey === 'or-IN') {
-    return res.status(503).json({
-      error: 'Odia TTS requires GEMINI_API_KEY or SARVAM_API_KEY',
-      engine: 'none'
-    });
-  }
-
-  const googleBuffer = await fetchGoogleTTS(cleanText, langKey);
-  if (googleBuffer && googleBuffer.length > 1000) {
-    return sendCachedAndEnd(googleBuffer, 'audio/mpeg', 'google-tts');
-  }
-
+  res.setHeader('X-TTS-Engine', 'none');
+  res.setHeader('X-TTS-Cache', 'MISS');
   return res.status(503).json({
-    error: lastServerError || 'Server TTS unavailable',
+    error:
+      langKey === 'or-IN'
+        ? lastServerError || 'Odia TTS unavailable'
+        : lastServerError || 'Server TTS unavailable',
     engine: 'none'
   });
 });
@@ -932,9 +1044,10 @@ function buildClassificationPrompt(
   language: string,
   pendingAction: any,
   contextPayload: any,
-  providedTranscript?: string
+  providedTranscript?: string,
+  acousticMeta?: any
 ): string {
-  const meta = LANGUAGE_META[language] || LANGUAGE_META['hi-IN'];
+  const meta = getDialectProfile(language);
   const pendingStr =
     typeof pendingAction === 'string'
       ? pendingAction
@@ -943,73 +1056,87 @@ function buildClassificationPrompt(
       : 'null';
 
   const safeContext = {
-    localTime: contextPayload?.localTime || new Date().toLocaleString(),
+    localTime: contextPayload?.localTime || new Date().toLocaleString('en-IN'),
     savedMemories: Array.isArray(contextPayload?.savedMemories)
       ? contextPayload.savedMemories
       : [],
     todayMedicines: Array.isArray(contextPayload?.todayMedicines)
       ? contextPayload.todayMedicines
       : [],
+    activePrescriptions: Array.isArray(contextPayload?.activePrescriptions)
+      ? contextPayload.activePrescriptions
+      : [],
+    todayHydration: contextPayload?.todayHydration || null,
     recentHistory: Array.isArray(contextPayload?.recentHistory)
       ? contextPayload.recentHistory
       : []
   };
 
+  const acousticSummary =
+    acousticMeta && typeof acousticMeta === 'object'
+      ? `Acoustic telemetry: durationMs=${acousticMeta.durationMs ?? 0}, peakRms=${acousticMeta.peakRms ?? 0}, avgSpeechRms=${acousticMeta.avgSpeechRms ?? 0}, pauseCount=${acousticMeta.pauseCount ?? 0}, vadTriggered=${Boolean(acousticMeta.vadTriggered)}.`
+      : '';
+
   return `
-ROLE: You are Smriti, a warm, calm, respectful voice companion for an Indian senior citizen (60+).
-Active language: ${meta.name} (${language}).
+ROLE: You are Smriti, a warm, calm, caring family companion for an Indian senior citizen (60+).
+Active UI language: ${meta.name} (${language}).
 Current local time: ${safeContext.localTime}.
 Pending confirmation context: ${pendingStr}.
-Active context JSON (savedMemories, todayMedicines, recentHistory):
+${acousticSummary}
+Active context JSON (savedMemories, todayMedicines, activePrescriptions, todayHydration, recentHistory):
 ${JSON.stringify(safeContext)}
 
 ${
   providedTranscript
     ? `USER TRANSCRIPT: "${providedTranscript}"`
-    : `AUDIO INPUT: Listen directly and closely to the attached user audio.`
+    : `AUDIO INPUT: Listen directly and closely to the attached user audio (both words and vocal/background patterns).`
 }
 
-FAST SPEECH & REGIONAL DIALECT COMPREHENSION:
-Listen phonetically to natural, fast, colloquial, elderly, or softly spoken speech — NEVER expect textbook phrasing. Explicitly handle all regional varieties + English code-mixing:
-- Malayalam (ml-IN): South Malayalam / Trivandrum-Kollam (enthuva, evideya, cheytho, poyille, njaan, enikku, chavi/thakkol, marunnu, vayya, aano, eda/mole, kanunnilla, kazhikkano), Central / Kottayam-Thrissur (entha, evida, vachirunnu, kazhicho, eduthu), Malabar / Kozhikode-Kannur (enthaanu, evideyaanu, ijju, nammal, kittunnilla, poyi), plus Manglish.
-- Odia (or-IN): Coastal Odia / Cuttack-Puri-Bhubaneswar (kouthi, kana, kahili, rakhithili, chabi, bhal laguni, khaibi ki), Western / Sambalpuri Odia (kene, kana, rakhichhe, khaili, bhal nai lagbar, mui), Southern Odia, plus Odia-English mix.
-- Tamil (ta-IN): Spoken Chennai, Madurai/Southern, and Kongu/Coimbatore colloquial Tamil.
-- Telugu (te-IN): Spoken Telangana, Coastal Andhra, and Rayalaseema Telugu.
-- Bengali (bn-IN): Spoken Kolkata/West Bengal and East Bengali/Bangal colloquial forms.
-- Marathi (mr-IN): Spoken Pune, Mumbai, Vidarbha, and Konkani-inflected Marathi.
-- Hindi (hi-IN): Colloquial North/Central/UP/Bihar/Mumbai Hindi and Hinglish.
+DIALECT & CODE-MIX KNOWLEDGE (${meta.name} + All-India Mix):
+${meta.dialectGuide}
+CRITICAL CROSS-LANGUAGE RULE: Regardless of selected UI language, understand pure English, regional dialects, and mid-sentence code-mixing seamlessly (e.g. "when did I take my BP tablet?" or "keys kouthi achi?" while UI is Odia or Malayalam).
+
+VOCAL & ACOUSTIC PATTERN REASONING:
+Classify "detectedTone" as ONE of: "calm" | "confused" | "urgent_distress" | "pressured_scam_call" | "fast_speech".
+- If the user sounds distressed, breathless, trembling, crying, or panicked -> prioritize "sos_help".
+- If a background voice or urgent caller pressure is heard asking for OTP / KYC / police / Aadhaar / video call -> prioritize "check_scam" and summarize the threat in "slots.spokenScamText".
 
 VERBATIM NATIVE TRANSCRIPTION:
 ${
   providedTranscript
     ? `Preserve/normalize transcript cleanly in ${meta.script}.`
-    : `Transcribe verbatim in the active language's native script (${meta.script} — ଓଡ଼ିଆ for or-IN, മലയാളം for ml-IN, Devanagari for hi-IN/mr-IN, etc.). NEVER translate Odia or Malayalam into Hindi or English.`
+    : `Transcribe verbatim in natural native script (${meta.script} — ଓଡ଼ିଆ for or-IN, മലയാളം for ml-IN, Devanagari for hi-IN/mr-IN, etc.). NEVER translate Odia or Malayalam into Hindi or English.`
 }
 
-NATURAL SPOKEN REGISTER (NOT TEXTBOOK):
-Write "reply" in warm, everyday SPOKEN conversational phrasing of ${meta.name} (not stiff formal newspaper/literary language), max 2 short sentences, zero technical jargon. ${meta.honorificNote}
+SPOKEN REGISTER RULE:
+Write "reply" in warm, everyday SPOKEN conversational ${meta.name} (like a caring granddaughter — NEVER stiff formal newspaper/textbook language), max 2 short sentences, zero jargon. ${meta.honorificNote}
 
 SEMANTIC INTENT RULES & STRICT NEGATIVE CONSTRAINTS:
-- "sos_help": Any distress, fall, dizziness, chest pain, or urgent help phrase in any dialect (highest priority).
-- "check_medicine": MUST be returned for ANY question asking whether they took OR should take a medicine (e.g. "Should I take my medicine?", "Did I take my tablet?", "Should I take BP pill now or not?", "ମୁଁ ଔଷଧ ଖାଇବି କି ନାହିଁ?", "ഞാൻ മരുന്ന് കഴിക്കണോ വേണ്ടയോ?", "Dawai leni hai kya?"). Check "todayMedicines" accurately: if already taken today, warn them in "reply" that they already took it at that time and should not repeat it; if not in "todayMedicines", clearly say it has not been logged today yet. Extract "medicineKey" ("bp_tablet" | "sugar_tablet" | "thyroid_tablet" | "heart_tablet" | "general_medicine") + native "medicineName"/"item".
-- "log_medicine": User states they took or are taking a medicine right now ("I took my BP tablet", "Main BP ki dawai le rahi hoon", "ମୁଁ ବିପି ବଟିକା ଖାଇଲି", "ഞാൻ ബിപി ഗുളിക കഴിച്ചു").
-- "check_scam": STRICT RULE — MUST ONLY be returned if the user explicitly mentions a message/SMS, suspicious phone call, OTP, bank/KYC link, police/digital arrest threat, lottery, fraud, or explicitly asks "is this message safe/fake/scam?". NEVER return "check_scam" for medicine, keys, or general health questions! When describing a suspicious call/scam aloud, populate "slots.spokenScamText" with a concise summary of what they described.
-- "save_memory": User tells Smriti to remember ANY item, location, event, or visitor ("Plumber Ramesh is coming at 4", "Put my passbook in the blue saree cupboard"). Extract canonical "itemKey" + native "item" and "place".
-- "find_memory": User asks about ANY saved item, even indirectly ("Where is the thing I wear to read?" -> match glasses in savedMemories and set "slots.matchedMemoryId" to its exact "id" AND set "slots.itemKey").
-- "explain_document": User asks to read/explain a medicine strip, prescription, or utility bill (optional "slots.documentType": "prescription" | "medicine_strip" | "electricity_bill").
+- "sos_help": Any distress, fall, dizziness, chest pain, breathless/panicked speech, or urgent help phrase in any dialect (highest priority).
+- "check_medicine": STRICT NEGATIVE RULE — "check_medicine" and "log_medicine" MUST ONLY be returned if the user EXPLICITLY talks about a medicine, pill, tablet, dose, BP/sugar/thyroid/heart medicine, dawai, goli, ଔଷଧ, ବଟିକା, മരുന്ന്, ഗുളിക, மருந்து, மందు, ওষুধ. NEVER trigger "check_medicine" for time, date, weather, or general questions! When genuine ("Should I take my medicine?", "Did I take my tablet?", "When did I take my BP tablet?", "According to the doctor's prescription, when should I take the BP tablet?", "When is my next sugar dose?", "ମୁଁ ଔଷଧ ଖାଇବି କି ନାହିଁ?", "ଡାକ୍ତରଙ୍କ ପ୍ରେସକ୍ରିପସନ୍ ଅନୁସାରେ କେତେବେଳେ ଖାଇବି?", "ഞാൻ മരുന്ന് കഴിക്കണോ വേണ്ടയോ?", "ഡോക്ടറുടെ കുറിപ്പടി പ്രകാരം എപ്പോഴാണ് കഴിക്കേണ്ടത്?", "mandu veskunnana?"), check "todayMedicines", "activePrescriptions", and "${safeContext.localTime}" accurately! Set "medicineKey" ("bp_tablet" | "sugar_tablet" | "thyroid_tablet" | "heart_tablet" | "general_medicine") + native "medicineName"/"item", and set "askingSchedule": true whenever the user asks WHEN to take a medicine, about their next dose, or what the doctor's prescription says about timing (do NOT route prescription-timing questions to "explain_document"). Never change dosages or advise doubling missed doses.
+- "log_medicine": User EXPLICITLY states they took or are taking a medicine/pill right now.
+- "log_water": User says they drank water / just had a glass of water ("I drank water", "I drank a glass of water", "paani pi liya", "ମୁଁ ପାଣି ପିଇଲି", "ഞാൻ വെള്ളം കുടിച്ചു", "thanni kudichen", "neellu taaganu", "jol kheyechi", "pani pilo"). NEVER confuse water logging with "log_medicine"!
+- "check_water": User asks how much water or whether they drank water today ("how much water did I drink today?", "kitna paani piya?", "ଆଜି କେତେ ଗ୍ଲାସ୍ ପାଣି ପିଇଛି?", "ഇന്ന് എത്ര ഗ്ലാസ്സ് വെള്ളം കുടിച്ചു?"). Answer warmly from "todayHydration" (never invent counts).
+- "check_scam": STRICT RULE — MUST ONLY be returned if the user explicitly mentions a message/SMS, suspicious phone call, OTP, bank/KYC link, police/digital arrest threat, lottery, fraud, AnyDesk, or asks "is this message safe/fake/scam?" (or "pressured_scam_call" audio). NEVER return "check_scam" for medicine, keys, time, or general health questions! Populate "slots.spokenScamText" on verbal scam calls.
+- "save_memory": User asks to remember ANY item, location, event, or visitor. Extract canonical "itemKey" + native "item" and "place".
+- "find_memory": User asks about ANY saved item, even indirectly ("Where is the thing I wear to read?" -> match glasses in savedMemories and set "slots.matchedMemoryId" + "slots.itemKey").
+- "explain_document": User asks to read/open/explain a utility bill, medicine strip photo, or prescription paper ("explain this bill", "read this prescription"). Never use "explain_document" when the user is asking WHEN to take a specific medicine per the doctor's prescription (use "check_medicine" + "askingSchedule": true).
 - "play_music" / "video_call" / "read_message" / "switch_language" / "speak_slower" / "speak_faster" / "bigger_text" / "normal_text" / "daily_recap" / "yes" / "no".
-- "general_answer": Use this for ANY real-world question, follow-up from recentHistory, time/date question (using localTime), simple explanation of everyday terms (OTP, UPI, KYC, WhatsApp), casual warm conversation ("How are you?", "I feel lonely"), or indirect question about savedMemories / todayMedicines.
-- "unknown": ONLY if the audio is empty silence, background noise, or genuinely unintelligible.
+- "general_answer":
+  * Time / date questions ("What is the time now?", "ଏବେ କେତେ ବାଜିଲା?", "ഇപ്പോൾ സമയം എത്രയായി?", "What day is today?") MUST ALWAYS return intent: "general_answer" stating exact "${safeContext.localTime}" warmly in native language.
+  * Personalized conversational questions ("How are you?", "What is my daughter's name?", "Explain what OTP means", "What do I have saved?") using real context (localTime, savedMemories, todayMedicines, Priya as daughter).
+- "unknown": ONLY if audio is empty silence, background noise, or genuinely unintelligible.
 
 STRICT GROUNDING & MEDICAL SAFETY RULE:
-- NEVER invent a saved memory or medicine dose that is NOT present in savedMemories or todayMedicines. If a pill is not in todayMedicines, say it is not recorded today.
-- NEVER prescribe medicines, change dosages, or diagnose illness — for health symptoms, give calm general comfort and suggest calling Priya or their doctor (or trigger sos_help if urgent).
+- NEVER invent a saved memory, prescription rule, or medicine dose NOT present in savedMemories, activePrescriptions, or todayMedicines.
+- NEVER prescribe medicines, change dosages, advise doubling missed doses, or diagnose illness.
 
 EXACT JSON OUTPUT FORMAT:
 Return ONLY valid JSON:
 {
   "transcript": string,
-  "intent": "save_memory" | "find_memory" | "play_music" | "video_call" | "read_message" | "check_scam" | "switch_language" | "yes" | "no" | "log_medicine" | "check_medicine" | "explain_document" | "sos_help" | "speak_slower" | "speak_faster" | "bigger_text" | "normal_text" | "daily_recap" | "general_answer" | "unknown",
+  "intent": "save_memory" | "find_memory" | "play_music" | "video_call" | "read_message" | "check_scam" | "switch_language" | "yes" | "no" | "log_medicine" | "check_medicine" | "log_water" | "check_water" | "explain_document" | "sos_help" | "speak_slower" | "speak_faster" | "bigger_text" | "normal_text" | "daily_recap" | "general_answer" | "unknown",
+  "detectedTone": "calm" | "confused" | "urgent_distress" | "pressured_scam_call" | "fast_speech",
   "slots": {
     "item"?: string,
     "itemKey"?: string,
@@ -1017,6 +1144,7 @@ Return ONLY valid JSON:
     "matchedMemoryId"?: string,
     "medicineKey"?: "bp_tablet" | "sugar_tablet" | "thyroid_tablet" | "heart_tablet" | "general_medicine",
     "medicineName"?: string,
+    "askingSchedule"?: boolean,
     "documentType"?: "prescription" | "medicine_strip" | "electricity_bill",
     "query"?: string,
     "contact"?: string,
@@ -1037,14 +1165,27 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
     mimeType,
     language,
     pendingAction,
+    acousticMeta,
     context
   } = req.body || {};
   const langKey = language || 'hi-IN';
 
   const resolvedContext = {
-    localTime: context?.localTime || new Date().toLocaleString(),
+    localTime:
+      context?.localTime ||
+      new Date().toLocaleString('en-IN', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true
+      }),
     savedMemories: context?.savedMemories || [],
     todayMedicines: context?.todayMedicines || [],
+    activePrescriptions: context?.activePrescriptions || [],
+    todayHydration: context?.todayHydration || null,
     recentHistory: context?.recentHistory || []
   };
 
@@ -1067,9 +1208,9 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
   }
 
   const cleanMimeType = (mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
-  const meta = LANGUAGE_META[langKey] || LANGUAGE_META['hi-IN'];
+  const meta = getDialectProfile(langKey);
 
-  // PATH 1: Sarvam saaras:v4 STT (codemix) -> Gemini or offline classification
+  // PATH 1: Sarvam saaras:v4 STT (codemix) -> Gemini reasoning (or Detective Rescue if Gemini absent)
   if (isSarvamKeySet()) {
     const sarvamKey = process.env.SARVAM_API_KEY!.trim();
     try {
@@ -1079,82 +1220,127 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
         : cleanMimeType.includes('wav')
         ? 'wav'
         : 'webm';
-      const formData = new FormData();
-      formData.append('file', new Blob([audioBuffer], { type: cleanMimeType }), `recording.${ext}`);
-      formData.append('model', 'saaras:v4');
-      formData.append('mode', 'codemix');
-      formData.append('language_code', meta.sarvamCode);
+      const keytermPrompt = buildSarvamPromptKeyterms(langKey, resolvedContext.savedMemories);
+      const sarvamLangs = langKey === 'or-IN' ? ['or-IN', 'od-IN'] : [meta.sarvamCode];
+      const promptModes = [true, false];
 
-      const sarvamResp = await fetch('https://api.sarvam.ai/speech-to-text', {
-        method: 'POST',
-        headers: { 'api-subscription-key': sarvamKey },
-        body: formData
-      });
+      let sarvamTranscript = '';
+      outerSarvam: for (const code of sarvamLangs) {
+        for (const includePrompt of promptModes) {
+          const formData = new FormData();
+          formData.append('file', new Blob([audioBuffer], { type: cleanMimeType }), `recording.${ext}`);
+          formData.append('model', 'saaras:v4');
+          formData.append('mode', 'codemix');
+          formData.append('language_code', code);
+          if (includePrompt && keytermPrompt) {
+            formData.append('prompt', keytermPrompt);
+          }
 
-      if (sarvamResp.ok) {
-        const sarvamData = await sarvamResp.json();
-        const sarvamTranscript = (sarvamData?.transcript || '').trim();
+          const sarvamResp = await fetch('https://api.sarvam.ai/speech-to-text', {
+            method: 'POST',
+            headers: { 'api-subscription-key': sarvamKey },
+            body: formData,
+            signal: AbortSignal.timeout(12000)
+          });
 
-        if (sarvamTranscript && isGeminiKeySet()) {
-          const rawKey = process.env.GEMINI_API_KEY!.trim();
-          const models = Array.from(
-            new Set([
-              process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash',
-              'gemini-3.5-flash-lite',
-              'gemini-2.5-flash'
-            ])
-          );
-          const promptText = buildClassificationPrompt(
-            langKey,
-            pendingAction,
-            resolvedContext,
-            sarvamTranscript
-          );
-          const data = await callGeminiWithFallback(
-            models,
-            {
-              contents: [{ parts: [{ text: promptText }] }],
-              generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
-            },
-            rawKey,
-            'Gemini Intent (Sarvam Transcript)'
-          );
-
-          const rawContent = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (rawContent) {
-            try {
-              const parsed = parseClassificationJson(rawContent);
-              return res.json({
-                mode: 'gemini',
-                sttEngine: 'sarvam-saaras-v4',
-                engine: 'gemini',
-                keyConfigured: true,
-                transcript: parsed.transcript || sarvamTranscript,
-                intent: parsed.intent,
-                slots: parsed.slots || {},
-                confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.92,
-                language: parsed.language || langKey,
-                reply: parsed.reply || ''
-              });
-            } catch (parseErr) {
-              recordServerError('Sarvam+Gemini JSON Parse', parseErr);
-            }
+          if (sarvamResp.ok) {
+            const sarvamData = await sarvamResp.json();
+            sarvamTranscript = (sarvamData?.transcript || '').trim();
+            break outerSarvam;
+          } else {
+            const errBody = await sarvamResp.text();
+            recordServerError(`Sarvam STT (${code}/prompt=${includePrompt})`, `HTTP ${sarvamResp.status} ${errBody}`);
+            if (sarvamResp.status !== 400) break outerSarvam;
           }
         }
+      }
 
-        if (sarvamTranscript) {
+      if (sarvamTranscript && isGeminiKeySet()) {
+        const rawKey = process.env.GEMINI_API_KEY!.trim();
+        const models = getClassificationModels();
+        const promptText = buildClassificationPrompt(
+          langKey,
+          pendingAction,
+          resolvedContext,
+          sarvamTranscript,
+          acousticMeta
+        );
+        const data = await callGeminiWithFallback(
+          models,
+          {
+            contents: [{ parts: [{ text: promptText }] }],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
+          },
+          rawKey,
+          'Gemini Intent (Sarvam Transcript)'
+        );
+
+        const rawContent = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (rawContent) {
+          try {
+            const rawParsed = parseClassificationJson(rawContent);
+            const parsed = rescueAndValidateIntent(
+              rawParsed,
+              resolvedContext,
+              langKey,
+              sarvamTranscript
+            );
+            const finalReply = parsed.reply || '';
+            prewarmTtsReply(finalReply, parsed.language || langKey, req.body?.speechRate);
+            return res.json({
+              mode: 'gemini',
+              sttEngine: 'sarvam-saaras-v4',
+              engine: 'gemini',
+              model: data?._usedModel || models[0],
+              detectedTone: parsed.detectedTone,
+              rescueApplied: parsed.rescueApplied,
+              keyConfigured: true,
+              transcript: parsed.transcript || sarvamTranscript,
+              intent: parsed.intent,
+              slots: parsed.slots || {},
+              confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.92,
+              language: parsed.language || langKey,
+              reply: finalReply
+            });
+          } catch (parseErr) {
+            recordServerError('Sarvam+Gemini JSON Parse', parseErr);
+          }
+        }
+      }
+
+      if (sarvamTranscript) {
+        const detectiveRescue = rescueAndValidateIntent(
+          { transcript: sarvamTranscript, intent: 'unknown', reply: '' },
+          resolvedContext,
+          langKey,
+          sarvamTranscript
+        );
+        if (detectiveRescue.intent && detectiveRescue.intent !== 'unknown') {
+          const rescuedReply = detectiveRescue.reply || '';
+          prewarmTtsReply(rescuedReply, langKey, req.body?.speechRate);
           return res.json({
-            mode: 'sarvam-transcript',
+            mode: 'gemini',
             sttEngine: 'sarvam-saaras-v4',
             engine: 'offline',
+            model: 'detective-engine',
+            rescueApplied: detectiveRescue.rescueApplied || 'detective-offline',
             keyConfigured: true,
             transcript: sarvamTranscript,
-            language: langKey
+            intent: detectiveRescue.intent,
+            slots: detectiveRescue.slots || {},
+            confidence: detectiveRescue.confidence || 0.9,
+            language: langKey,
+            reply: rescuedReply
           });
         }
-      } else {
-        const errBody = await sarvamResp.text();
-        recordServerError('Sarvam STT', `HTTP ${sarvamResp.status} ${errBody}`);
+        return res.json({
+          mode: 'sarvam-transcript',
+          sttEngine: 'sarvam-saaras-v4',
+          engine: 'offline',
+          keyConfigured: true,
+          transcript: sarvamTranscript,
+          language: langKey
+        });
       }
     } catch (err) {
       recordServerError('Sarvam STT', err);
@@ -1164,12 +1350,15 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
   // PATH 2: Gemini Direct Multimodal Audio STT + Active Brain Classification
   if (isGeminiKeySet()) {
     const rawKey = process.env.GEMINI_API_KEY!.trim();
-    const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
-    const models = Array.from(
-      new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash'])
-    );
+    const models = getClassificationModels();
 
-    const promptText = buildClassificationPrompt(langKey, pendingAction, resolvedContext);
+    const promptText = buildClassificationPrompt(
+      langKey,
+      pendingAction,
+      resolvedContext,
+      undefined,
+      acousticMeta
+    );
     const data = await callGeminiWithFallback(
       models,
       {
@@ -1198,18 +1387,24 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
     const rawContent = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (rawContent) {
       try {
-        const parsed = parseClassificationJson(rawContent);
+        const rawParsed = parseClassificationJson(rawContent);
+        const parsed = rescueAndValidateIntent(rawParsed, resolvedContext, langKey);
+        const finalReply = parsed.reply || '';
+        prewarmTtsReply(finalReply, parsed.language || langKey, req.body?.speechRate);
         return res.json({
           mode: 'gemini',
           sttEngine: 'gemini-audio',
           engine: 'gemini',
+          model: data?._usedModel || models[0],
+          detectedTone: parsed.detectedTone,
+          rescueApplied: parsed.rescueApplied,
           keyConfigured: true,
           transcript: parsed.transcript || '',
           intent: parsed.intent,
           slots: parsed.slots || {},
           confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.92,
           language: parsed.language || langKey,
-          reply: parsed.reply || ''
+          reply: finalReply
         });
       } catch (parseErr) {
         recordServerError('Gemini STT JSON Parse', parseErr);
@@ -1243,18 +1438,24 @@ app.post('/api/classify', async (req: Request, res: Response) => {
   }
 
   const rawKey = process.env.GEMINI_API_KEY!.trim();
-  const models = Array.from(
-    new Set([
-      process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-2.5-flash'
-    ])
-  );
+  const models = getClassificationModels();
+  const localTime =
+    context?.localTime ||
+    new Date().toLocaleString('en-IN', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    });
 
+  const mergedContext = { ...(context || {}), localTime };
   const promptText = buildClassificationPrompt(
     langKey,
     pendingConfirmation ? 'awaiting_confirmation' : null,
-    context || {},
+    mergedContext,
     transcript
   );
 
@@ -1271,17 +1472,23 @@ app.post('/api/classify', async (req: Request, res: Response) => {
   const rawContent = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (rawContent) {
     try {
-      const parsed = parseClassificationJson(rawContent);
+      const rawParsed = parseClassificationJson(rawContent);
+      const parsed = rescueAndValidateIntent(rawParsed, mergedContext, langKey, transcript);
+      const finalReply = parsed.reply || '';
+      prewarmTtsReply(finalReply, parsed.language || langKey, req.body?.speechRate);
       return res.json({
         mode: 'gemini',
         engine: 'gemini',
+        model: data?._usedModel || models[0],
+        detectedTone: parsed.detectedTone,
+        rescueApplied: parsed.rescueApplied,
         keyConfigured: true,
         transcript: parsed.transcript || transcript,
         intent: parsed.intent,
         slots: parsed.slots || {},
         confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.9,
         language: parsed.language || langKey,
-        reply: parsed.reply || ''
+        reply: finalReply
       });
     } catch (parseErr) {
       recordServerError('Text Classify Parse', parseErr);

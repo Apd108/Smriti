@@ -100,8 +100,16 @@ function detectDocumentPresetHint(lower: string): DocumentPresetId | undefined {
 
 function formatCurrentTimeReply(language: LanguageCode): string {
   const now = new Date();
-  const timeStr = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  const dayStr = now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
+  const timeStr = now.toLocaleTimeString('en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true
+  });
+  const dayStr = now.toLocaleDateString('en-IN', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short'
+  });
 
   switch (language) {
     case 'ml-IN':
@@ -122,6 +130,18 @@ function formatCurrentTimeReply(language: LanguageCode): string {
   }
 }
 
+const SCHEDULE_TIMING_REGEX =
+  /\b(when should i take|when to take|when do i take|when is my next|when is the next|next dose|next\s+\w*\s*(?:tablet|pill|dose|medicine|goli|dawai)|medicine schedule|tablet schedule|pill schedule|dose timing|what does (?:the|my) prescription say|according to.*(?:doctor|prescription)|as per.*(?:doctor|prescription)|doctor'?s?\s+prescription.*when|hisaab se|kab leni|kab khani|agli\s+(?:goli|dawai|dose))\b|पर्ची के हिसाब|डॉक्टर के अनुसार.*(?:दवा|गोली|कब)|प्रेसक्रिप्शन के अनुसार|अगली\s*(?:दवा|गोली)|ପ୍ରେସକ୍ରିପସନ୍\s*ଅନୁସାରେ|ଡାକ୍ତରଙ୍କ.*ଅନୁସାରେ|କେତେବେଳେ\s*(?:ଖାଇବି|ନେବି|ଖାଇବାର)|ପରବର୍ତ୍ତୀ\s*(?:ଔଷଧ|ବଟିକା|ଟାବଲେଟ୍|ଡୋଜ୍)|കുറിപ്പടി\s*പ്രകാരം|ഡോക്ടറുടെ.*പ്രകാരം|എപ്പോൾ\s*(?:കഴിക്കണം|കഴിക്കേണ്ടത്)|അടുത്ത\s*(?:മരുന്ന്|ഗുളിക|ഡോസ്)|மருந்து சீட்டு(?:ப்)?படி|எப்போது\s*(?:சாப்பிட|எடுக்க)|அடுத்த\s*(?:மாத்திரை|மருந்து)|ప్రిస్క్రిప్షన్\s*ప్రకారం|ఎప్పుడు\s*(?:వేసుకోవాలి|తీసుకోవాలి)|తర్వాతి\s*(?:మాత్ర|మందు)|প্রেসক্রিপশন\s*অনুযায়ী|কখন\s*(?:খাব|নেব)|পরের\s*(?:ওষুধ|বড়ি)|प्रिस्क्रिप्शननुसार|डॉक्टरांच्या सल्ल्यानुसार|केव्हा\s*(?:घ्यायची|खायची)|पुढची\s*गोळी/i;
+
+const WATER_KEYWORD_REGEX =
+  /\b(water|glass of water|glasses of water|paani|pani|jal|neer|thanni|tanni|neellu|nillu|jol|paniyo|hydration)\b|पानी|जल|ପାଣି|ଜଳ|വെള്ളം|ജലം|ദാഹം|தண்ணீர்|நீர்|నీళ్ళు|నీరు|మంచి నీళ్ళు|জল|পানি|पाणी/i;
+
+const WATER_CHECK_CUE_REGEX =
+  /\b(how much water|how many glasses|did i drink|have i drunk|have i drank|kitna paani|kitne glass|ketti glass|keta glass|ethra glass|evlo thanni|enni glass|koto glass|kiti glass|koy glass|paani piya kya|pani piya kya|hydration)\b|कितना पानी|कितने गिलास|କେତେ ଗ୍ଲାସ୍|କେତେ ପାଣି|ପିଇଛି କି|ପିଇଲିଣି କି|എത്ര ഗ്ലാസ്സ്|എത്ര വെള്ളം|കുടിച്ചോ|எவ்வளவு தண்ணீர்|குடித்தேனா|ఎంత నీళ్ళు|ఎన్ని గ్లాసులు|తాగానా|কত গ্লাস|কতটা জল|খেয়েছি কি|किती ग्लास|किती पाणी|प्यायलो का/i;
+
+const WATER_LOG_CUE_REGEX =
+  /\b(drank|just drank|had water|had a glass|drink water|log water|pi liya|pi li|piya|pi rahi|pi raha|piyli|piili|kudichen|kudichuten|taaganu|taagenu|kheyechi|khelam|pilo|pyalo|pyayle|kudichu)\b|पी लिया|पी ली|पिया|ପିଇଲି|ପିଇସାରିଲି|ପିଇଛି|କୁଡ଼ିଚୁ|കുടിച്ചു|കഴിച്ചു|குடித்தேன்|குடித்துவிட்டேன்|తాగాను|తాగేసాను|খেয়েছি|খেলাম|प्यायलो|प्यायले|पिलो/i;
+
 export function classifyOffline(transcript: string, language: LanguageCode): ClassificationResult {
   const trimmed = transcript.trim();
   const lower = trimmed.toLowerCase();
@@ -130,7 +150,7 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
 
   // 1. SOS Emergency (Highest Priority across all 7 languages + dialects)
   if (
-    /help me|i fell|fell down|feeling dizzy|dizzy|chakkar|chest pain|seene mein dard|tabiyat kharab|emergency|\bsos\b|bachao|madad|call ambulance|gir gaya|gir gayi|gira|गिर गया|गिर गई|चक्कर|मदद|बचाओ|सीने में दर्द|ମୋତେ ଭଲ ଲାଗୁନି|ଭଲ ନାଇଁ|ମୁଣ୍ଡ ବୁଲାଉଛି|ପଡ଼ିଗଲି|ସାହାଯ୍ୟ|mote bhala laguni|bhal nai|bhal nai lagbar|munda bulauchi|padigali|തല കറങ്ങുന്നു|ഞാൻ വീണു|വീണു|സഹായിക്കൂ|വയ്യ|thala karangunnu|veenu|vayya|thalai suthuthu|vizhundhuten|தலை சுற்றுகிறது|கீழே விழுந்தேன்|உதவி|kalla tiruguthondi|padi poyanu|సహాయం|matha ghurche|পড়ে গেছি|সাহায্য|chakkar yete|madat kara|पडलो|मदत करा/i.test(
+    /help me|i fell|fell down|feeling dizzy|dizzy|chakkar|chest pain|seene mein dard|tabiyat kharab|emergency|\bsos\b|bachao|madad|call ambulance|gir gaya|gir gayi|hum gir gaye|gira|गिर गया|गिर गई|चक्कर|मदद|बचाओ|सीने में दर्द|ମୋତେ ଭଲ ଲାଗୁନି|ଭଲ ନାଇଁ|ମୁଣ୍ଡ ବୁଲାଉଛି|ପଡ଼ିଗଲି|ସାହାଯ୍ୟ|mote bhala laguni|bhala laguni|bhal nai|bhal nai lagbar|munda bulauchi|padigali|തല കറങ്ങുന്നു|ഞാൻ വീണു|വീണു|സഹായിക്കൂ|വയ്യ|thala karangunnu|veenu|vayya|vayyathe|thalai suthuthu|vizhundhuten|udambu sari illa|தலை சுற்றுகிறது|கீழே விழுந்தேன்|உதவி|kalla tiruguthondi|thala tirugutondi|padi poyanu|padipoyanu|సహాయం|matha ghurche|matha ghurchhe|bhalo lagteche na|পড়ে গেছি|সাহায্য|chakkar yete|madat kara|पडलो|मदत करा/i.test(
       lower
     )
   ) {
@@ -149,7 +169,7 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
 
   // 2. Accessibility controls
   if (
-    /speak slower|speak slowly|slow down|thoda dheere|dheere bolo|dhire|धीरे बोलो|ଧୀରେ କୁହ|ଆଉ ଟିକେ ଧୀରେ|പതുക്കെ|medhuva|மெதுவாக|mellaga|మెల్లగా|aste|আস্তে|halu|हळू/i.test(
+    /speak slower|speak slowly|slow down|thoda dheere|dheere bolo|dhire bolo|dhire kuha|kurachu pathukke|pathukke parayu|medhuva pesu|mellaga cheppu|aste bolo|halu bol|धीरे बोलो|ଧୀରେ କୁହ|ଆଉ ଟିକେ ଧୀରେ|പതുക്കെ|medhuva|மெதுவாக|mellaga|మెల్లగా|aste|আস্তে|halu|हळू/i.test(
       lower
     )
   ) {
@@ -185,7 +205,7 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
   }
 
   if (
-    /make text bigger|bigger text|larger text|bada dikhao|aur bada|chhota dikh raha|बड़ा दिखाओ|ବଡ଼ କର|ଅକ୍ଷର ବଡ଼|വലുതാക്കി|വലിയ അക്ഷരം|perisa|பெரிதாக்கு|పెద్దది|বড় করো|मोठे अक्षर/i.test(
+    /make text bigger|bigger text|larger text|bada dikhao|aur bada|chhota dikh raha|akhyara bada kara|badhei de|valuthakki kanikku|perisa kaattu|peddaga chupinchu|boro kore dekhao|motha dakhav|बड़ा दिखाओ|ବଡ଼ କର|ଅକ୍ଷର ବଡ଼|വലുതാക്കി|വലിയ അക്ഷരം|perisa|பெரிதாக்கு|పెద్దది|বড় করো|मोठे अक्षर/i.test(
       lower
     )
   ) {
@@ -239,8 +259,31 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
     };
   }
 
-  // 4. Explain Document
+  // 3B. Explicit Time & Date Queries (strictly BEFORE check_medicine / find_memory)
+  const isScheduleQuestion = SCHEDULE_TIMING_REGEX.test(lower);
   if (
+    !resolveMedicineKey(trimmed) &&
+    !isScheduleQuestion &&
+    /what is the time|what'?s the time|what time|time now|current time|time is it|tell me the time|kya time|kitne baje|time kya|samay kya|samay|what day|today'?s date|what date|which day|aaj kya din|aaj ki tarikh|bajila|bajichi|samayam|ଟାଇମ୍|ସମୟ|ବାଜିଲା|କେତେ ଟା|ଆଜି କେତେ ତାରିଖ|କେତେ ବାଜିଲା|സമയം|എത്ര മണി|എത്രയായി|ഇന്ന് ഏത്|आज का समय|कितने बजे|समय क्या|என்ன நேரம்|సమయం|কটা বাজে|সময় কত|किती वाजले/i.test(
+      lower
+    )
+  ) {
+    return {
+      intent: 'general_answer',
+      slots: {},
+      confidence: 0.96,
+      language,
+      reply: formatCurrentTimeReply(language),
+      engine: 'offline',
+      sttEngine: 'offline',
+      keyConfigured: false,
+      transcript: trimmed
+    };
+  }
+
+  // 4. Explain Document (never hijack prescription schedule timing questions)
+  if (
+    !isScheduleQuestion &&
     /read this medicine|explain this|explain bill|explain document|electricity bill|bijli bill|ye dawai kya hai|ye parchi|parchi padho|prescription|medicine strip|bill check|ଏହି ଔଷଧ ପଢ଼|କାଗଜ ପଢ଼|ବିଜୁଳି ବିଲ୍|ഈ മരുന്ന് വായിക്കൂ|ബിൽ നോക്കൂ|കുറിപ്പടി|மருந்து சீட்டு|மின்சார பில்|బిల్లు|ప్రిస్క్రిప్షన్|ওষুধের পাতা|বিদ্যুতের বিল|औषधाची पावती|वीज बिल/i.test(
       lower
     )
@@ -321,14 +364,16 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
   }
 
   // 7. Medicine Guardian across colloquial dialects (strictly above check_scam)
-  const medKey = resolveMedicineKey(trimmed);
+  const resolvedMedKey = resolveMedicineKey(trimmed);
+  const medKey = resolvedMedKey || (isScheduleQuestion ? 'general_medicine' : null);
   const isMedQuestion =
-    /did i take|have i taken|should i take|take.*or not|can i take|do i need to take|have to take|need to take|check if i took|whether i took|li kya|liya kya|le li kya|kha li kya|khai kya|khayi kya|leni hai kya|lena hai kya|khani hai kya|leni chahiye|khani chahiye|ली क्या|लिया क्या|खाई क्या|लेनी है क्या|खानी है क्या|लेनी चाहिए|khaaichi ki|khayichi ki|khaibi ki|nebi ki|ଖାଇଛି କି|ନେବି କି|ନେଇଛି କି|ଖାଏଲି କି|ଖାଇବି କି|କେନେ|കഴിച്ചോ|കഴിക്കണോ|വേണ്ടയോ|ചെയ്തോ|എടുത്തോ|എടുക്കണോ|kazhicho|kazhikkano|vendayo|cheytho|சாப்பிட்டேனா|சாப்பிடலாமா|வேண்டுமா|వేసుకున్నానా|వేసుకోవాలా|వద్దా|খেয়েছি কি|খেতে হবে কি|खायची का|घ्यायची का|घेतली का|याद है क्या/i.test(
+    isScheduleQuestion ||
+    /when did i take|did i take|have i taken|should i take|take.*or not|can i take|do i need to take|have to take|need to take|check if i took|whether i took|khaye ka|li kya|liya kya|le li kya|kha li kya|khai kya|khayi kya|leni hai kya|lena hai kya|khani hai kya|leni chahiye|khani chahiye|ली क्या|लिया क्या|खाई क्या|लेनी है क्या|खानी है क्या|लेनी चाहिए|khaaichi ki|khayichi ki|khaibi ki|nebi ki|khaili ki|ଖାଇଛି କି|ନେବି କି|ନେଇଛି କି|ଖାଏଲି କି|ଖାଇବି କି|କେତେବେଳେ|କରିବି କି|കഴിച്ചോ|കഴിക്കണോ|വേണ്ടയോ|ചെയ്തോ|എടുത്തോ|എപ്പോഴാണ്|എടുക്കണോ|kazhicho|kazhikkano|vendayo|cheytho|saptacha|saaptacha|veskunnana|vesukunnana|khaisi ni|kheyechi ki|ghetle ka|ghetla ka|சாப்பிட்டேனா|சாப்பிடலாமா|வேண்டுமா|వేసుకున్నానా|వేసుకోవాలా|వద్దా|খেয়েছি কি|খেতে হবে কি|खायची का|घ्यायची का|घेतली का|याद है क्या/i.test(
       lower
     );
 
   const isMedTakenStatement =
-    /i took|took my|just took|taken my|le li|le rahi|le raha|liya hai|kha li|khayi hai|khai hai|khaili|ଖାଇଲି|ଖାଇସାରିଲି|ନେଲି|କରିଦେଲି|കഴിച്ചു|എടുത്തു|kazhichu|eduthu|சாப்பிட்டேன்|వేసుకున్నాను|খেয়েছি|নিয়েছি|घेतली|घेतले/i.test(
+    /i took|took my|just took|taken my|le li|le rahi|le raha|liya hai|kha li|khayi hai|khai hai|khaili|saptuten|veskunna|vesukunna|ghetle|ghetli|ଖାଇଲି|ଖାଇସାରିଲି|ନେଲି|କରିଦେଲି|കഴിച്ചു|എടുത്തു|kazhichu|eduthu|சாப்பிட்டேன்|వేసుకున్నాను|খেয়েছি|নিয়েছি|घेतली|घेतले/i.test(
       lower
     );
 
@@ -340,7 +385,8 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
         medicineKey: medKey,
         medicineName: displayName,
         item: displayName,
-        itemKey: medKey
+        itemKey: medKey,
+        ...(isScheduleQuestion ? { askingSchedule: true } : {})
       },
       confidence: 0.94,
       language,
@@ -372,15 +418,51 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
     };
   }
 
+  // 7B. Hydration Reminder ("Drink Water" log & check — zero collision with medicine)
+  if (!resolvedMedKey && WATER_KEYWORD_REGEX.test(trimmed)) {
+    if (
+      WATER_CHECK_CUE_REGEX.test(lower) ||
+      /\b(how much|how many|did i|have i)\b/i.test(lower)
+    ) {
+      return {
+        intent: 'check_water',
+        slots: {},
+        confidence: 0.94,
+        language,
+        reply: langConfig.waterReminderTitle,
+        engine: 'offline',
+        sttEngine: 'offline',
+        keyConfigured: false,
+        transcript: trimmed
+      };
+    }
+    if (
+      WATER_LOG_CUE_REGEX.test(lower) ||
+      /\b(had|took|finished)\b/i.test(lower)
+    ) {
+      return {
+        intent: 'log_water',
+        slots: {},
+        confidence: 0.94,
+        language,
+        reply: langConfig.waterReminderTitle,
+        engine: 'offline',
+        sttEngine: 'offline',
+        keyConfigured: false,
+        transcript: trimmed
+      };
+    }
+  }
+
   // 8. Check Scam (Inbox check OR verbal scam call/SMS description — requires scam/message context)
   const isVerbalScamDescription =
-    /police.*call|police video call|digital arrest|\bcbi\b|customs|arrest warrant|asking.*otp|asking.*pin|kyc blocked|account blocked|lottery call|someone.*asking.*money|bank call.*otp|aadhaar.*call/i.test(
+    /police.*call|police video call|digital arrest|virtual arrest|\bcbi\b|\bncb\b|customs|arrest warrant|asking.*otp|asking.*pin|kyc blocked|account blocked|lottery call|someone.*asking.*money|bank call.*otp|aadhaar.*call|anydesk|teamviewer|quicksupport/i.test(
       lower
     );
 
   if (
     isVerbalScamDescription ||
-    /scam|fraud|fake|\botp\b|\bkyc\b|\bpolice\b|\blink\b|digital arrest|lottery|phishing|message check|check message|check this message|check sms|ye message|ehi message|ee message|ई मैसेज|यह मैसेज|ଏହି ମେସେଜ୍|ഈ മെസ്സേജ്|மெசேஜ்.*சரி|మెసేజ్.*నిజ|মেসেজ.*আসল|हा मेसेज|is this safe|is this a scam|is it safe|is it fake|asli|nakli|धोखा|फ्रॉड|ଓଟିପି|ଠକେଇ|ଜାଲି|మోసం|மோசடி|തട്ടിപ്പ്|മെസ്സേജ് നോക്കൂ|സന്ദേശം പരിശോധിക്കൂ/i.test(
+    /scam|fraud|fake|farzi|thagi|thaka|yemaathu|protharona|fasavnuk|\botp\b|\bkyc\b|\bpolice\b|\blink\b|digital arrest|lottery|phishing|message check|check message|check this message|check sms|ye message|ehi message|ee message|scam aano|nokku|ई मैसेज|यह मैसेज|ଏହି ମେସେଜ୍|ഈ മെസ്സേജ്|மெசேஜ்.*சரி|మెసేజ్.*నిజ|মেসেজ.*আসল|हा मेसेज|is this safe|is this a scam|is it safe|is it fake|asli|nakli|धोखा|फ्रॉड|ଓଟିପି|ଠକେଇ|ଜାଲି|మోసం|மோசடி|തട്ടിപ്പ്|മെസ്സേജ് നോക്കൂ|സന്ദേശം പരിശോധിക്കൂ/i.test(
       lower
     )
   ) {
@@ -492,7 +574,7 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
 
   // 12. Find Memory (Coastal/Sambalpuri Odia + South/Central/Malabar Malayalam + all 7 dialects)
   const isQuestion =
-    /kahan|kaha|kidhar|where|batao|yaad hai|kothay|enge|ekkada|kuthe|kouthi|kothi|koothi|kothire|kene|kenu|evide|evideya|evida|evideyaanu|kando|kanunnilla|kittunnilla|parayu|କେଉଁଠି|କେଉଁଠାରେ|କୌଠି|କୋଠି|କେନେ|କେନୁ|କାହିଁ|कहाँ|किधर|कोठी|कौठी|कहुं|எங்கே|ఎక్కడ|কোথায়|कुठे|എവിടെ|എവിടെയാ|എവിടെയാണ്|എവിടാ|കാണുന്നില്ല|കാണാനില്ല|കിട്ടുന്നില്ല|കണ്ടോ/i.test(
+    /kahan|kaha|kahan rakhe|kidhar|where|batao|yaad hai|kothay|koi rakh|enge|yenga|ekkada|yaada|kuthe|kuth|kouthi|kouthi achi|kothi|koothi|kothire|kene|kenu|evide|evideya|evida|evideyaanu|kando|kanunnilla|kittunnilla|parayu|କେଉଁଠି|କେଉଁଠାରେ|କୌଠି|କୋଠି|କେନେ|କେନୁ|କାହିଁ|कहाँ|किधर|कोठी|कौठी|कहुं|எங்கே|ఎక్కడ|কোথায়|कुठे|എവിടെ|എവിടെയാ|എവിടെയാണ്|എവിടാ|കാണുന്നില്ല|കാണാനില്ല|കിട്ടുന്നില്ല|കണ്ടോ/i.test(
       lower
     );
 
@@ -530,7 +612,7 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
 
   // 13. Save Memory
   const isSaveStatement =
-    /rakhi hai|rakha hai|rakha|rakhi|kept|put|placed|drawer|table|almirah|bag|kitchen|yaad rakhna|remember|save|vechu|vachirunnu|orthu vekkuka|rakhichhe|rakhithili|ରଖିଛି|ରଖିଛେ|ରଖିଥିଲି|ରଖାଯାଇଛି|ମନେ ରଖ|ଉପରେ|ଦରାଜ|रखा है|रखी है|याद रखना|വെച്ചു|വെച്ചിട്ടുണ്ട്|വച്ചിരുന്നു|ഓർത്തു വെക്കൂ|വലിപ്പിൽ|മേശയിൽ|അലമാരയിൽ/i.test(
+    /rakhi hai|rakha hai|rakha|rakhi|kept|put|placed|drawer|table|almirah|bag|kitchen|yaad rakhna|remember|save|vechu|vechhen|vechirukken|vachath|vachirunnu|pettina|pettanu|rekhechi|rakhsi|thevli|thevla|orthu vekkuka|rakhichhe|rakhithili|ରଖିଛି|ରଖିଛେ|ରଖିଥିଲି|ରଖାଯାଇଛି|ମନେ ରଖ|ଉପରେ|ଦରାଜ|रखा है|रखी है|याद रखना|വെച്ചു|വെച്ചിട്ടുണ്ട്|വച്ചിരുന്നു|ഓർത്തു വെക്കൂ|വലിപ്പിൽ|മേശയിൽ|അലമാരയിൽ/i.test(
       lower
     );
 
@@ -585,25 +667,7 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
     };
   }
 
-  // 14. Everyday Queries (Time / Date / Greetings -> general_answer in zero-key mode)
-  if (
-    /what time|time is it|current time|kya time|kitne baje|samay|today.*date|what date|which day|aaj ki tarikh|କେତେ ବାଜିଲା|କେତେ ଟା|ଆଜି କେତେ ତାରିଖ|സമയം എത്ര|എത്ര മണി|ഇന്ന് ഏത്|என்ன நேரம்|సమయం ఎంత|কটা বাজে|किती वाजले/i.test(
-      lower
-    )
-  ) {
-    return {
-      intent: 'general_answer',
-      slots: {},
-      confidence: 0.92,
-      language,
-      reply: formatCurrentTimeReply(language),
-      engine: 'offline',
-      sttEngine: 'offline',
-      keyConfigured: false,
-      transcript: trimmed
-    };
-  }
-
+  // 14. Everyday Queries (Greetings -> general_answer in zero-key mode)
   if (
     /hello|\bhi\b|namaste|namaskar|namaskaram|vanakkam|nomoshkar|how are you|kaise ho|kemon acho|epdi irukinga|ela unnaru|kasha ahes|kemiti achha|enthuva|enthaanu|kana|സുഖമാണോ|എന്തുവാ|എന്താണ്|କେମିତି ଅଛ/i.test(
       lower

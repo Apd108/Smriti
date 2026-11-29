@@ -69,6 +69,8 @@ body {
   position: relative;
   box-shadow: 0 0 40px rgba(0, 0, 0, 0.08);
   padding-bottom: 104px;
+  overflow-x: hidden;
+  line-height: 1.45;
 }
 
 /* Ultra-Large Accessibility Mode triggered via voice ("Make text bigger") */
@@ -77,8 +79,8 @@ body {
 }
 
 .smriti-shell.ultra-large .assistant-text-large {
-  font-size: 35px;
-  line-height: 1.38;
+  font-size: 33px;
+  line-height: 1.45;
   color: #000000;
 }
 
@@ -90,17 +92,23 @@ body {
 .smriti-shell.ultra-large .giant-button,
 .smriti-shell.ultra-large .quick-action-btn {
   min-height: 78px;
-  font-size: 24px;
+  font-size: 22px;
+  line-height: 1.45;
+  white-space: normal;
+  word-break: break-word;
+  padding: 12px 16px;
 }
 
 .smriti-shell.ultra-large .hint-item {
   font-size: 20px;
+  line-height: 1.45;
   color: #000000;
   border: 1.5px solid #111827;
 }
 
 .smriti-shell.ultra-large .mic-bottom-label {
-  font-size: 23px;
+  font-size: 22px;
+  line-height: 1.45;
   color: #000000;
 }
 
@@ -179,7 +187,13 @@ body {
   cursor: pointer;
   min-height: 44px;
   box-shadow: var(--shadow-subtle);
-  transition: transform 0.2s ease;
+  transition: transform 0.2s ease, background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.demo-data-btn.demo-loaded {
+  background-color: #F0FDF4;
+  color: #166534;
+  border-color: #BBF7D0;
 }
 
 .demo-data-btn:active {
@@ -559,6 +573,98 @@ body {
   font-weight: 800;
 }
 
+.card-med-due,
+.card-med-missed {
+  border: 2px solid #D97706;
+  background-color: #FFFBEB;
+}
+
+.med-status-badge-due,
+.med-status-badge-missed {
+  align-self: center;
+  background-color: #D97706;
+  color: #FFFFFF;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.med-rx-box {
+  width: 100%;
+  background-color: rgba(255, 255, 255, 0.85);
+  border: 1.5px solid #BFDBFE;
+  border-radius: 16px;
+  padding: 12px 14px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.med-rx-box-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.med-rx-box-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #1E3A8A;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.med-rx-pattern-pill {
+  background-color: #DBEAFE;
+  color: #1E40AF;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.med-rx-doctor-line {
+  font-size: 14px;
+  font-weight: 700;
+  color: #1E293B;
+}
+
+.med-rx-slot-line {
+  font-size: 15px;
+  font-weight: 600;
+  color: #334155;
+  line-height: 1.4;
+}
+
+.med-next-dose-pill {
+  width: 100%;
+  background-color: #FFFFFF;
+  border: 1.5px solid #93C5FD;
+  color: #0F172A;
+  border-radius: 14px;
+  padding: 10px 14px;
+  font-size: 16px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.med-safety-note {
+  width: 100%;
+  background-color: #FEF3C7;
+  border: 1.5px solid #F59E0B;
+  color: #92400E;
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: left;
+}
+
 /* Message From Priya Card */
 .card-priya-msg {
   background-color: #F5F3FF;
@@ -792,6 +898,58 @@ body {
 .recap-mem {
   background-color: #EFF6FF;
   color: #1E3A8A;
+}
+
+.recap-water {
+  background-color: #F0F9FF;
+  color: #0369A1;
+}
+
+/* Calm Water Hydration Reminder Card */
+.card-water-reminder {
+  background-color: #F8FAFC;
+  border: 2px solid #BAE6FD;
+}
+
+.water-badge {
+  align-self: center;
+  background-color: #E0F2FE;
+  color: #0369A1;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.water-icon-circle {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background-color: #E0F2FE;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+}
+
+.water-progress-pill {
+  align-self: center;
+  background-color: #FFFFFF;
+  border: 1px solid #BAE6FD;
+  color: #0369A1;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.btn-water-primary {
+  background-color: #0284C7;
+  color: #FFFFFF;
+}
+
+.btn-water-primary:active {
+  background-color: #0369A1;
 }
 
 /* Calm High-Contrast SOS Screen */
@@ -1091,7 +1249,39 @@ body {
 .scam-bg-safe { background-color: #059669; }
 
 .scam-icon-badge { font-size: 64px; margin-bottom: 12px; }
-.scam-title { font-size: 32px; font-weight: 900; margin-bottom: 12px; }
+.scam-title { font-size: 30px; font-weight: 900; margin-bottom: 10px; line-height: 1.3; }
+
+.scam-type-badge {
+  display: inline-block;
+  background-color: rgba(0, 0, 0, 0.28);
+  color: white;
+  border: 1.5px solid rgba(255, 255, 255, 0.55);
+  border-radius: 999px;
+  padding: 6px 16px;
+  font-size: 16px;
+  font-weight: 800;
+  margin-bottom: 8px;
+  line-height: 1.4;
+}
+
+.scam-flags-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 420px;
+  margin: 6px 0 12px 0;
+}
+
+.scam-flag-pill {
+  background-color: rgba(255, 255, 255, 0.92);
+  color: black;
+  border-radius: 12px;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.35;
+}
 
 .scam-spoken-box {
   background-color: rgba(255, 255, 255, 0.16);
@@ -1147,17 +1337,23 @@ body {
   background-color: transparent;
   border: none;
   border-radius: 999px;
-  min-height: 50px;
-  padding: 4px 6px;
+  min-height: 48px;
+  padding: 6px 8px;
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--text-secondary);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  transition: all 0.2s ease;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.dock-tab-icon {
+  flex-shrink: 0;
+  opacity: 0.85;
 }
 
 .dock-tab-btn.tab-active {
@@ -1165,18 +1361,23 @@ body {
   color: #FFFFFF;
 }
 
+.dock-tab-btn.tab-active .dock-tab-icon {
+  opacity: 1;
+}
+
 .tab-badge {
   background-color: var(--color-danger);
   color: #FFFFFF;
   border-radius: 999px;
-  padding: 2px 7px;
-  font-size: 12px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
   font-weight: 800;
-}
-
-.badge-neutral {
-  background-color: #E5E7EB;
-  color: #374151;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 
 .tab-active .tab-badge {
@@ -1341,6 +1542,104 @@ body {
   cursor: pointer;
 }
 
+/* Priya Drawer Hydration Controls */
+.hydration-control-box {
+  background-color: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hydration-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.hydration-switch-btn {
+  width: 46px;
+  height: 26px;
+  border-radius: 999px;
+  border: none;
+  background-color: #CBD5E1;
+  padding: 3px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background-color 0.18s ease;
+}
+
+.hydration-switch-btn.is-on {
+  background-color: #0284C7;
+}
+
+.hydration-switch-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background-color: #FFFFFF;
+  transition: transform 0.18s ease;
+}
+
+.hydration-switch-btn.is-on .hydration-switch-thumb {
+  transform: translateX(20px);
+}
+
+.hydration-interval-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hydration-summary-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.hydration-interval-pills {
+  display: flex;
+  gap: 6px;
+}
+
+.hydration-pill-btn {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.hydration-pill-btn.active {
+  background-color: #E0F2FE;
+  border-color: #0284C7;
+  color: #0369A1;
+}
+
+.hydration-now-btn {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid #BAE6FD;
+  background-color: #F0F9FF;
+  color: #0369A1;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .drawer-empty-note {
   font-size: 14px;
   color: var(--text-secondary);
@@ -1422,47 +1721,104 @@ body {
 }
 
 /* Docs Preset Drawer Cards */
-.upload-doc-label {
-  width: 100%;
-  text-align: center;
-}
-
 .docs-preset-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .doc-preset-btn {
   background-color: #FFFFFF;
-  border: 1.5px solid #E5E7EB;
-  border-radius: 18px;
-  padding: 12px;
+  border: 1px solid #E5E7EB;
+  border-radius: 16px;
+  padding: 14px 16px;
   cursor: pointer;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  text-align: left;
-  box-shadow: var(--shadow-subtle);
-}
-
-.doc-preset-top {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 14px;
+  text-align: left;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
 }
 
-.doc-preset-badge {
-  font-size: 12px;
-  font-weight: 800;
-  padding: 3px 10px;
-  border-radius: 999px;
+.doc-preset-btn:hover {
+  background-color: #F9FAFB;
+  border-color: #D1D5DB;
 }
 
-.doc-preset-cta {
+.doc-preset-btn:active {
+  transform: scale(0.99);
+}
+
+.doc-card-icon-box {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.doc-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.doc-card-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.doc-card-subtitle {
   font-size: 13px;
-  font-weight: 800;
-  color: var(--color-idle);
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.doc-card-chevron {
+  flex-shrink: 0;
+  color: #9CA3AF;
+}
+
+.doc-upload-divider {
+  border-top: 1px solid #E5E7EB;
+  padding-top: 14px;
+  margin-top: 4px;
+}
+
+.doc-upload-outline-btn {
+  width: 100%;
+  min-height: 52px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid #D1D5DB;
+  background-color: #F9FAFB;
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.doc-upload-outline-btn:hover {
+  background-color: #F3F4F6;
+  border-color: #9CA3AF;
 }
 
 /* Test Inbox Message Cards */

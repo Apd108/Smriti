@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
+  AcousticMeta,
   AppState,
   ClassificationResult,
   CloudContextPayload,
@@ -9,6 +10,8 @@ import {
   DocumentExplanation,
   DocumentPresetId,
   FamilyAlert,
+  HydrationSettings,
+  HydrationSummary,
   InboxMessage,
   LanguageCode,
   MedicineDoseLog,
@@ -30,6 +33,7 @@ import {
   getActiveTtsEngine,
   getLastTtsCache,
   getLastTtsError,
+  getLastTtsLatencyMs,
   isAudioCaptureSupported,
   isSpeechRecognitionSupported,
   listen,
@@ -40,19 +44,36 @@ import {
 } from './lib/voice';
 import {
   clearAllMemories,
+  clearHydrationLogs,
   clearMedicineLogs,
+  clearPrescriptionRules,
   findMemory,
   getAllMemories,
+  getAllPrescriptionRules,
+  getHydrationSettings,
   getLastMedicineDose,
   getMedicineDisplayName,
+  getPrescriptionRule,
   getRecentMedicineDose,
+  getTodayHydration,
   getTodayMedicineLogs,
   getTodayMemories,
   logMedicineDose,
+  logWaterGlass,
+  saveHydrationSettings,
   saveMemory,
+  savePrescriptionRules,
+  seedDemoHydration,
   seedDemoMedicineLogs,
-  seedDemoMemories
+  seedDemoMemories,
+  seedDemoPrescriptions
 } from './lib/memoryDb';
+import {
+  computeNextDose,
+  formatScheduleSpeech,
+  getDoctorRxHeaderLabel,
+  NextDoseComputation
+} from './lib/prescriptionSchedule';
 import {
   checkScam,
   checkServerHealth,
@@ -60,7 +81,7 @@ import {
   explainDocument,
   transcribeAndClassify
 } from './lib/api';
-import { playAlertChime, playSuccessChime } from './lib/earcons';
+import { playAlertChime, playSuccessChime, playWaterChime } from './lib/earcons';
 import { SampleDocumentArtwork } from './components/SampleDocumentArtwork';
 import { CaregiverDrawers } from './components/CaregiverDrawers';
 
@@ -97,20 +118,80 @@ function loadSavedPrefs(): SmritiPrefs {
   return { speechRate: 'normal', largeText: false };
 }
 
-function formatClockAndAgo(ts: number): string {
-  const timeStr = new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  const diffMins = Math.max(1, Math.round((Date.now() - ts) / 60000));
-  if (diffMins < 60) {
-    return `${timeStr} (${diffMins}m ago)`;
+function formatRelativeTime(ts: number, language: LanguageCode): string {
+  const diffMs = Math.max(0, Date.now() - ts);
+  const diffMins = Math.max(0, Math.round(diffMs / 60000));
+  const diffHours = Math.max(1, Math.round(diffMs / 3600000));
+
+  if (diffMins < 2) {
+    switch (language) {
+      case 'ml-IN':
+        return 'ഇപ്പോൾ';
+      case 'or-IN':
+        return 'ଏବେ';
+      case 'ta-IN':
+        return 'இப்போது';
+      case 'te-IN':
+        return 'ఇప్పుడే';
+      case 'bn-IN':
+        return 'এইমাত্র';
+      case 'mr-IN':
+        return 'आत्ताच';
+      case 'hi-IN':
+      default:
+        return 'अभी';
+    }
   }
-  const diffHours = Math.round(diffMins / 60);
-  return `${timeStr} (${diffHours}h ago)`;
+
+  if (diffMins < 60) {
+    switch (language) {
+      case 'ml-IN':
+        return `${diffMins} മിനിറ്റ് മുമ്പ്`;
+      case 'or-IN':
+        return `${diffMins} ମିନିଟ୍ ପୂର୍ବରୁ`;
+      case 'ta-IN':
+        return `${diffMins} நிமிடம் முன்`;
+      case 'te-IN':
+        return `${diffMins} నిమిషాల క్రితం`;
+      case 'bn-IN':
+        return `${diffMins} মিনিট আগে`;
+      case 'mr-IN':
+        return `${diffMins} मिनिटांपूर्वी`;
+      case 'hi-IN':
+      default:
+        return `${diffMins} मिनट पहले`;
+    }
+  }
+
+  switch (language) {
+    case 'ml-IN':
+      return `${diffHours} മണിക്കൂർ മുമ്പ്`;
+    case 'or-IN':
+      return `${diffHours} ଘଣ୍ଟା ପୂର୍ବରୁ`;
+    case 'ta-IN':
+      return `${diffHours} மணி முன்`;
+    case 'te-IN':
+      return `${diffHours} గంటల క్రితం`;
+    case 'bn-IN':
+      return `${diffHours} ঘণ্টা আগে`;
+    case 'mr-IN':
+      return `${diffHours} तासांपूर्वी`;
+    case 'hi-IN':
+    default:
+      return `${diffHours} घंटे पहले`;
+  }
 }
 
-function formatTime(ts: number): string {
+function formatClockAndAgo(ts: number, language: LanguageCode): string {
+  const timeStr = new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return `${timeStr} (${formatRelativeTime(ts, language)})`;
+}
+
+function formatTime(ts: number, language: LanguageCode): string {
   const diffHours = (Date.now() - ts) / (1000 * 3600);
-  if (diffHours < 1) return 'Just now';
-  if (diffHours < 6) return `${Math.round(diffHours)} hours ago`;
+  if (diffHours < 6) {
+    return formatRelativeTime(ts, language);
+  }
   return new Date(ts).toLocaleDateString([], {
     month: 'short',
     day: 'numeric',
@@ -179,6 +260,8 @@ export const App: React.FC = () => {
     medicineKey: MedicineKey;
     displayName: string;
     dose: MedicineDoseLog | null;
+    scheduleInfo?: NextDoseComputation | null;
+    askingSchedule?: boolean;
   } | null>(null);
 
   const [priyaReminder, setPriyaReminder] = useState<{
@@ -202,7 +285,30 @@ export const App: React.FC = () => {
   const [dailyRecapData, setDailyRecapData] = useState<{
     memories: MemoryItem[];
     medLogs: MedicineDoseLog[];
+    hydration: HydrationSummary;
   } | null>(null);
+
+  // Feature 5: Calm Hydration Reminder ("Drink Water")
+  const [hydrationSettings, setHydrationSettings] = useState<HydrationSettings>(() =>
+    getHydrationSettings()
+  );
+  const [todayHydration, setTodayHydration] = useState<HydrationSummary>({
+    todayCount: 0,
+    lastDrankAt: null,
+    targetGlasses: 8
+  });
+  const [waterReminderCard, setWaterReminderCard] = useState<{
+    count: number;
+    target: number;
+  } | null>(null);
+  const sessionStartAtRef = useRef<number>(Date.now());
+  const waterSnoozeUntilRef = useRef<number>(0);
+  const waterSnoozeTimerRef = useRef<any>(null);
+  const pendingDueWaterRef = useRef<boolean>(false);
+  const idleDelayWaterTimerRef = useRef<any>(null);
+  const hydrationBusyRef = useRef<boolean>(false);
+  const waterSettingsRef = useRef<HydrationSettings>(hydrationSettings);
+  const todayHydrationRef = useRef<HydrationSummary>(todayHydration);
 
   // Hands-Free Existing Action States
   const [activeMusic, setActiveMusic] = useState<Bhajan | null>(null);
@@ -214,6 +320,9 @@ export const App: React.FC = () => {
   // Scam Result Full-Screen Overlay
   const [scamResult, setScamResult] = useState<{
     verdict: 'SCAM' | 'SUSPICIOUS' | 'SAFE';
+    riskScore?: number;
+    scamType?: string;
+    redFlags?: string[];
     reason: string;
     spokenReply: string;
     message: InboxMessage;
@@ -223,10 +332,13 @@ export const App: React.FC = () => {
   const [consecutiveFailures, setConsecutiveFailures] = useState<number>(0);
   const [showQuickActions, setShowQuickActions] = useState<boolean>(false);
 
-  // Timers
+  // Timers & synced DB refs
   const silenceTimerRef = useRef<any>(null);
   const activePromptIdRef = useRef<number>(0);
   const snoozeTimerRef = useRef<any>(null);
+  const memoriesRef = useRef<MemoryItem[]>([]);
+  const medicineLogsRef = useRef<MedicineDoseLog[]>([]);
+  const cloudVoiceReadyRef = useRef<boolean>(false);
 
   // Inbox, Alerts & DB Counts
   const [activeMessage, setActiveMessage] = useState<InboxMessage>(DEMO_INBOX[0]);
@@ -235,6 +347,7 @@ export const App: React.FC = () => {
   const [hasUrgentUnread, setHasUrgentUnread] = useState<boolean>(false);
   const [memoriesCount, setMemoriesCount] = useState<number>(0);
   const [todayMedLogs, setTodayMedLogs] = useState<MedicineDoseLog[]>([]);
+  const [demoLoaded, setDemoLoaded] = useState<boolean>(false);
   const [demoNotice, setDemoNotice] = useState<string | null>(null);
 
   // Collapsible Bottom Drawers (Collapsed by Default)
@@ -255,6 +368,7 @@ export const App: React.FC = () => {
     sttEngine: 'offline',
     ttsEngine: 'none',
     ttsCache: '-',
+    ttsLatencyMs: 0,
     speechRate: initialPrefs.speechRate,
     largeText: initialPrefs.largeText,
     medLogsCount: 0,
@@ -290,32 +404,45 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const buildCloudContext = useCallback(async (): Promise<CloudContextPayload> => {
-    const [allMems, todayMeds] = await Promise.all([getAllMemories(), getTodayMedicineLogs()]);
+  const buildCloudContext = useCallback(async (localTimeOverride?: string): Promise<CloudContextPayload> => {
+    const [allMems, todayMeds, activePrescriptions, hydrationSummary] = await Promise.all([
+      getAllMemories(),
+      getTodayMedicineLogs(),
+      getAllPrescriptionRules(),
+      getTodayHydration()
+    ]);
+    memoriesRef.current = allMems;
+    medicineLogsRef.current = todayMeds;
+    todayHydrationRef.current = hydrationSummary;
     return {
-      localTime: new Date().toLocaleString([], {
-        weekday: 'long',
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit'
-      }),
+      localTime:
+        localTimeOverride ||
+        new Date().toLocaleString('en-IN', {
+          weekday: 'long',
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true
+        }),
       savedMemories: allMems.slice(0, 20).map((m) => ({
         id: m.id,
         item: m.item,
         place: m.place,
         transcript: m.transcript,
-        timeAgo: formatTime(m.timestamp)
+        timeAgo: formatTime(m.timestamp, language)
       })),
       todayMedicines: todayMeds.map((d) => ({
         medicineKey: d.medicineKey,
         displayName: d.displayName,
-        takenAtLabel: formatClockAndAgo(d.takenAt)
+        takenAtLabel: formatClockAndAgo(d.takenAt, language)
       })),
+      activePrescriptions,
+      todayHydration: hydrationSummary,
       recentHistory: recentHistoryRef.current
     };
-  }, []);
+  }, [language]);
 
   // Keep prefs persisted
   useEffect(() => {
@@ -330,11 +457,21 @@ export const App: React.FC = () => {
 
   const refreshCounts = useCallback(async () => {
     try {
-      const [items, medLogs] = await Promise.all([getAllMemories(), getTodayMedicineLogs()]);
+      const [items, medLogs, hydrationSummary] = await Promise.all([
+        getAllMemories(),
+        getTodayMedicineLogs(),
+        getTodayHydration()
+      ]);
+      memoriesRef.current = items;
+      medicineLogsRef.current = medLogs;
+      todayHydrationRef.current = hydrationSummary;
       setMemoriesCount(items.length);
       setTodayMedLogs(medLogs);
+      setTodayHydration(hydrationSummary);
       setDebugInfo((prev) => ({ ...prev, medLogsCount: medLogs.length }));
     } catch {
+      memoriesRef.current = [];
+      medicineLogsRef.current = [];
       setMemoriesCount(0);
       setTodayMedLogs([]);
     }
@@ -363,7 +500,9 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const clearAllActiveCards = useCallback(() => {
+  const clearActiveCards = useCallback(() => {
+    clipPlaybackTokenRef.current += 1;
+    setPlayingClipId(null);
     setPendingMemory(null);
     setActiveRecall(null);
     setAmbiguousMatches(null);
@@ -373,6 +512,8 @@ export const App: React.FC = () => {
     setPriyaReminder(null);
     setActiveDocument(null);
     setDailyRecapData(null);
+    setWaterReminderCard(null);
+    setScamResult(null);
     setActiveMusic(null);
     setPendingCallContact(null);
     setActiveCallContact(null);
@@ -385,6 +526,12 @@ export const App: React.FC = () => {
     return () => {
       clearPromptTimers();
       clearSnoozeTimer();
+      if (waterSnoozeTimerRef.current) {
+        clearTimeout(waterSnoozeTimerRef.current);
+      }
+      if (idleDelayWaterTimerRef.current) {
+        clearTimeout(idleDelayWaterTimerRef.current);
+      }
       stopSpeaking();
       if (activeVoiceSessionRef.current) {
         activeVoiceSessionRef.current.stop(true);
@@ -402,13 +549,23 @@ export const App: React.FC = () => {
         await speak(
           text,
           effLang,
-          () => setAppState('speaking'),
+          () => {
+            setAppState('speaking');
+            setDebugInfo((prev) => ({
+              ...prev,
+              ttsEngine: getActiveTtsEngine(),
+              ttsCache: getLastTtsCache(),
+              ttsLatencyMs: getLastTtsLatencyMs(),
+              lastError: getLastTtsError() || prev.lastError
+            }));
+          },
           () => {
             setAppState('idle');
             setDebugInfo((prev) => ({
               ...prev,
               ttsEngine: getActiveTtsEngine(),
               ttsCache: getLastTtsCache(),
+              ttsLatencyMs: getLastTtsLatencyMs(),
               lastError: getLastTtsError() || prev.lastError
             }));
           },
@@ -445,6 +602,49 @@ export const App: React.FC = () => {
     [clearPromptTimers, speakAssistant]
   );
 
+  const refreshServerHealth = useCallback(async (timeoutMs = 3000) => {
+    const health = await checkServerHealth(timeoutMs);
+    const ready = Boolean(health.geminiConfigured || health.sarvamConfigured);
+    cloudVoiceReadyRef.current = ready;
+    setCloudVoiceReady(ready);
+    setGeminiConfigured(health.geminiConfigured);
+    setSarvamConfigured(health.sarvamConfigured);
+    setServerModel(health.model);
+
+    if (!ready && !isSpeechRecognitionSupported()) {
+      setBrowserSupportError(
+        'Offline speech recognition is not supported in this browser. Add a Gemini or Sarvam key, or open in Chrome/Edge.'
+      );
+    } else if (!isAudioCaptureSupported()) {
+      setBrowserSupportError('Microphone audio capture is not supported in this browser.');
+    } else {
+      setBrowserSupportError(null);
+      if (ready) {
+        setMicNotice(null);
+      }
+    }
+
+    setDebugInfo((prev) => ({
+      ...prev,
+      keyConfigured: ready,
+      geminiConfigured: health.geminiConfigured,
+      sarvamConfigured: health.sarvamConfigured,
+      model: health.model,
+      engine: ready ? 'gemini' : 'offline',
+      sttEngine: health.sarvamConfigured
+        ? 'sarvam-saaras-v4'
+        : health.geminiConfigured
+        ? 'gemini-audio'
+        : 'browser-stt',
+      lastError: health.reachable ? health.lastError || '' : prev.lastError,
+      lastEvent: health.reachable
+        ? `Health ok (Gemini:${health.geminiConfigured}, Sarvam:${health.sarvamConfigured})`
+        : 'Health check unreachable — scheduled 1.5s retry'
+    }));
+
+    return { health, ready };
+  }, []);
+
   useEffect(() => {
     const savedLang = localStorage.getItem(LANGUAGE_STORAGE_KEY) as LanguageCode | null;
     if (savedLang && LANGUAGES[savedLang]) {
@@ -456,42 +656,20 @@ export const App: React.FC = () => {
       setAssistantText('Choose your language to start Smriti.');
     }
 
-    checkServerHealth().then((health) => {
-      const ready = Boolean(health.geminiConfigured || health.sarvamConfigured);
-      setCloudVoiceReady(ready);
-      setGeminiConfigured(health.geminiConfigured);
-      setSarvamConfigured(health.sarvamConfigured);
-      setServerModel(health.model);
-
-      if (!ready && !isSpeechRecognitionSupported()) {
-        setBrowserSupportError(
-          'Offline speech recognition is not supported in this browser. Add a Gemini or Sarvam key, or open in Chrome/Edge.'
-        );
-      } else if (!isAudioCaptureSupported()) {
-        setBrowserSupportError('Microphone audio capture is not supported in this browser.');
-      } else {
-        setBrowserSupportError(null);
+    let retryTimer: any = null;
+    refreshServerHealth(3000).then(({ health }) => {
+      if (!health.reachable) {
+        retryTimer = setTimeout(() => {
+          refreshServerHealth(3000);
+        }, 1500);
       }
-
-      setDebugInfo((prev) => ({
-        ...prev,
-        keyConfigured: ready,
-        geminiConfigured: health.geminiConfigured,
-        sarvamConfigured: health.sarvamConfigured,
-        model: health.model,
-        engine: ready ? 'gemini' : 'offline',
-        sttEngine: health.sarvamConfigured
-          ? 'sarvam-saaras-v4'
-          : health.geminiConfigured
-          ? 'gemini-audio'
-          : 'browser-stt',
-        lastError: health.lastError || '',
-        lastEvent: `Health ok (Gemini:${health.geminiConfigured}, Sarvam:${health.sarvamConfigured})`
-      }));
     });
 
     refreshCounts();
-  }, [refreshCounts]);
+    return () => {
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [refreshCounts, refreshServerHealth]);
 
   const replayRecordVoiceInPlace = useCallback(
     async (
@@ -568,7 +746,7 @@ export const App: React.FC = () => {
       const targetLang = dose.language || language;
       const intro =
         introOverride ||
-        `${langConfig.youToldMe} ${dose.displayName}, ${formatClockAndAgo(dose.takenAt)}।`;
+        `${langConfig.youToldMe} ${dose.displayName}, ${formatClockAndAgo(dose.takenAt, targetLang)}।`;
 
       if (dose.audioBlob && dose.audioBlob.size > 0) {
         setAppState('speaking');
@@ -646,7 +824,7 @@ export const App: React.FC = () => {
     const recentDose = await getRecentMedicineDose(medicineKey, 6);
     if (recentDose) {
       // DOUBLE-DOSE PREVENTED!
-      clearAllActiveCards();
+      clearActiveCards();
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         try {
           navigator.vibrate([250, 120, 250, 120, 400]);
@@ -655,7 +833,7 @@ export const App: React.FC = () => {
         }
       }
       playAlertChime();
-      const timeDesc = formatClockAndAgo(recentDose.takenAt);
+      const timeDesc = formatClockAndAgo(recentDose.takenAt, language);
       setDoubleDoseWarning({
         medicineKey,
         displayName,
@@ -692,7 +870,7 @@ export const App: React.FC = () => {
     }
 
     // Safe to ask confirmation to log (lock Turn-1 audioBlob)
-    clearAllActiveCards();
+    clearActiveCards();
     setPendingMedicine({
       medicineKey,
       displayName,
@@ -704,36 +882,238 @@ export const App: React.FC = () => {
     speakAndScheduleReprompt(askPhrase, language, () => setPendingMedicine(null));
   };
 
-  // Feature 1: Check Medicine Today
-  const handleCheckMedicineTrigger = async (medicineKey: MedicineKey, displayNameInput?: string) => {
+  // Feature 1: Check Medicine Today + Doctor Prescription Schedule
+  const handleCheckMedicineTrigger = async (
+    medicineKey: MedicineKey,
+    displayNameInput?: string,
+    askingSchedule = false
+  ) => {
     clearPromptTimers();
-    clearAllActiveCards();
-    const displayName = displayNameInput || getMedicineDisplayName(medicineKey, language);
-    const recentDose = await getRecentMedicineDose(medicineKey, 6);
-    const dose = recentDose || (await getLastMedicineDose(medicineKey));
+    clearActiveCards();
 
-    setCheckMedicineResult({ medicineKey, displayName, dose });
+    const now = new Date();
+    const todayLogs = await getTodayMedicineLogs();
+    let effectiveMedKey = medicineKey;
+    let rule = await getPrescriptionRule(effectiveMedKey);
+
+    // If user asked generically ("when is my next tablet?"), pick the most urgent/next scheduled Rx rule
+    if (effectiveMedKey === 'general_medicine' && !rule) {
+      const allRules = await getAllPrescriptionRules();
+      if (allRules.length > 0) {
+        const computedList = allRules.map((r) => ({
+          rule: r,
+          comp: computeNextDose(r, todayLogs, now)
+        }));
+        computedList.sort((a, b) => {
+          if (a.comp.status === 'due_now' && b.comp.status !== 'due_now') return -1;
+          if (b.comp.status === 'due_now' && a.comp.status !== 'due_now') return 1;
+          return a.comp.nextSlotTime.getTime() - b.comp.nextSlotTime.getTime();
+        });
+        rule = computedList[0].rule;
+        effectiveMedKey = (rule.medicineKey as MedicineKey) || 'general_medicine';
+      }
+    }
+
+    const displayName =
+      displayNameInput && effectiveMedKey === medicineKey
+        ? displayNameInput
+        : getMedicineDisplayName(effectiveMedKey, language);
+    const recentDose = await getRecentMedicineDose(effectiveMedKey, 6);
+    const dose = recentDose || (await getLastMedicineDose(effectiveMedKey));
+    const scheduleInfo = rule ? computeNextDose(rule, todayLogs, now) : null;
+    const scheduleView =
+      scheduleInfo && rule ? formatScheduleSpeech(scheduleInfo, rule, language, now) : null;
+
+    setCheckMedicineResult({
+      medicineKey: effectiveMedKey,
+      displayName,
+      dose,
+      scheduleInfo,
+      askingSchedule
+    });
     setConsecutiveFailures(0);
 
+    if (askingSchedule && scheduleView) {
+      setAssistantText(scheduleView.spokenText);
+      speakAssistant(scheduleView.spokenText);
+      return;
+    }
+
     if (dose) {
-      const timeDesc = formatClockAndAgo(dose.takenAt);
+      const timeDesc = formatClockAndAgo(dose.takenAt, language);
       const isWithin6Hours = Date.now() - dose.takenAt <= 6 * 3600 * 1000;
       const replyMsg = isWithin6Hours
         ? langConfig.alreadyTookDoNotRepeatTemplate(dose.displayName, timeDesc)
+        : scheduleView
+        ? scheduleView.spokenText
         : `${langConfig.alreadyTakenTitle}: ${dose.displayName} (${timeDesc})`;
       setAssistantText(replyMsg);
       playMedicineDoseAudio(dose, replyMsg);
+    } else if (scheduleView) {
+      setAssistantText(scheduleView.spokenText);
+      speakAssistant(scheduleView.spokenText);
     } else {
       speakAssistant(langConfig.notTakenReminderTemplate(displayName));
     }
   };
 
+  // Feature 5: Hydration Reminder Helpers & Periodic Scheduler
+  useEffect(() => {
+    waterSettingsRef.current = hydrationSettings;
+  }, [hydrationSettings]);
+
+  useEffect(() => {
+    todayHydrationRef.current = todayHydration;
+  }, [todayHydration]);
+
+  const checkIfWaterReminderDue = useCallback((): boolean => {
+    const settings = waterSettingsRef.current;
+    if (!settings.enabled) return false;
+    const now = Date.now();
+    if (now < waterSnoozeUntilRef.current) return false;
+
+    const d = new Date(now);
+    const hour = d.getHours();
+    const minute = d.getMinutes();
+    // Active daytime window: 7:00 AM - 9:30 PM (quiet at night so Maa never gets woken up)
+    const inDaytimeWindow = (hour >= 7 && hour < 21) || (hour === 21 && minute <= 30);
+    if (!inDaytimeWindow) return false;
+
+    const lastTs = todayHydrationRef.current.lastDrankAt || sessionStartAtRef.current;
+    return now - lastTs >= settings.intervalMinutes * 60 * 1000;
+  }, []);
+
+  const triggerWaterReminderCard = useCallback(
+    async (forceNow = false) => {
+      clearPromptTimers();
+      clearSnoozeTimer();
+      if (idleDelayWaterTimerRef.current) {
+        clearTimeout(idleDelayWaterTimerRef.current);
+        idleDelayWaterTimerRef.current = null;
+      }
+      pendingDueWaterRef.current = false;
+      if (forceNow) {
+        setShowPriyaDrawer(false);
+        setShowInboxDrawer(false);
+        setShowDocsDrawer(false);
+        waterSnoozeUntilRef.current = 0;
+      }
+      clearActiveCards();
+      const fresh = await getTodayHydration();
+      setTodayHydration(fresh);
+      todayHydrationRef.current = fresh;
+      setWaterReminderCard({ count: fresh.todayCount, target: fresh.targetGlasses });
+      playWaterChime();
+      speakAssistant(langConfig.waterReminderPrompt);
+    },
+    [
+      clearActiveCards,
+      clearPromptTimers,
+      clearSnoozeTimer,
+      langConfig.waterReminderPrompt,
+      speakAssistant
+    ]
+  );
+
+  const handleLogWaterTrigger = async () => {
+    clearPromptTimers();
+    clearSnoozeTimer();
+    if (waterSnoozeTimerRef.current) {
+      clearTimeout(waterSnoozeTimerRef.current);
+      waterSnoozeTimerRef.current = null;
+    }
+    if (idleDelayWaterTimerRef.current) {
+      clearTimeout(idleDelayWaterTimerRef.current);
+      idleDelayWaterTimerRef.current = null;
+    }
+    waterSnoozeUntilRef.current = 0;
+    pendingDueWaterRef.current = false;
+    clearActiveCards();
+
+    const res = await logWaterGlass(1);
+    await refreshCounts();
+    playSuccessChime();
+    const target = todayHydrationRef.current.targetGlasses || 8;
+    const msg = langConfig.waterLoggedTemplate(res.todayCount, target);
+    setWaterReminderCard({ count: res.todayCount, target });
+    speakAssistant(msg);
+    setDebugInfo((prev) => ({
+      ...prev,
+      lastEvent: `Water logged: ${res.todayCount}/${target} glasses`
+    }));
+  };
+
+  const handleCheckWaterTrigger = async () => {
+    clearPromptTimers();
+    clearActiveCards();
+    const summary = await getTodayHydration();
+    setTodayHydration(summary);
+    todayHydrationRef.current = summary;
+    const lastDesc = summary.lastDrankAt
+      ? formatClockAndAgo(summary.lastDrankAt, language)
+      : null;
+    setWaterReminderCard({ count: summary.todayCount, target: summary.targetGlasses });
+    speakAssistant(
+      langConfig.waterCheckTemplate(summary.todayCount, summary.targetGlasses, lastDesc)
+    );
+  };
+
+  const handleSnoozeWater = () => {
+    clearPromptTimers();
+    if (waterSnoozeTimerRef.current) {
+      clearTimeout(waterSnoozeTimerRef.current);
+    }
+    waterSnoozeUntilRef.current = Date.now() + 15 * 60 * 1000;
+    pendingDueWaterRef.current = false;
+    setWaterReminderCard(null);
+    speakAssistant(langConfig.waterSnoozedReply);
+    waterSnoozeTimerRef.current = setTimeout(() => {
+      waterSnoozeTimerRef.current = null;
+      if (!waterSettingsRef.current.enabled) return;
+      if (!hydrationBusyRef.current) {
+        void triggerWaterReminderCard(false);
+      } else {
+        pendingDueWaterRef.current = true;
+      }
+    }, 15 * 60 * 1000);
+  };
+
+  const handleUpdateHydrationSettings = (next: HydrationSettings) => {
+    saveHydrationSettings(next);
+    setHydrationSettings(next);
+    waterSettingsRef.current = next;
+    if (!next.enabled) {
+      pendingDueWaterRef.current = false;
+      if (idleDelayWaterTimerRef.current) {
+        clearTimeout(idleDelayWaterTimerRef.current);
+        idleDelayWaterTimerRef.current = null;
+      }
+    }
+  };
+
+  // Check every 30s if periodic hydration reminder is due
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (!checkIfWaterReminderDue()) return;
+      if (!hydrationBusyRef.current) {
+        void triggerWaterReminderCard(false);
+      } else {
+        pendingDueWaterRef.current = true;
+      }
+    }, 30000);
+    return () => clearInterval(id);
+  }, [checkIfWaterReminderDue, triggerWaterReminderCard]);
+
   // Feature 1B: Send Gentle Voice Reminder from Priya's Drawer
   const handleSendPriyaReminder = (preset: CaregiverReminderPreset) => {
+    if (preset.id === 'water_reminder') {
+      void triggerWaterReminderCard(true);
+      return;
+    }
     clearPromptTimers();
     clearSnoozeTimer();
     closeAllDrawers();
-    clearAllActiveCards();
+    clearActiveCards();
     playAlertChime();
 
     const text = preset.messages[language] || preset.messages['hi-IN'];
@@ -746,11 +1126,22 @@ export const App: React.FC = () => {
     clearPromptTimers();
     clearSnoozeTimer();
     closeAllDrawers();
-    clearAllActiveCards();
+    clearActiveCards();
     setAppState('thinking');
     setActiveDocument({ presetId, explanation: null, loading: true });
 
-    const exp = await explainDocument({ presetId, language });
+    const exp = await explainDocument({
+      presetId,
+      language,
+      speechRate: speechRateRef.current
+    });
+    if (exp.extractedSchedules && exp.extractedSchedules.length > 0) {
+      try {
+        await savePrescriptionRules(exp.extractedSchedules);
+      } catch {
+        // Ignore Rx persist error
+      }
+    }
     setActiveDocument({ presetId, explanation: exp, loading: false });
     speakAssistant(exp.summarySpoken);
   };
@@ -759,7 +1150,7 @@ export const App: React.FC = () => {
     clearPromptTimers();
     clearSnoozeTimer();
     closeAllDrawers();
-    clearAllActiveCards();
+    clearActiveCards();
     setAppState('thinking');
 
     const reader = new FileReader();
@@ -771,8 +1162,16 @@ export const App: React.FC = () => {
       const exp = await explainDocument({
         imageBase64: base64,
         mimeType: file.type || 'image/jpeg',
-        language
+        language,
+        speechRate: speechRateRef.current
       });
+      if (exp.extractedSchedules && exp.extractedSchedules.length > 0) {
+        try {
+          await savePrescriptionRules(exp.extractedSchedules);
+        } catch {
+          // Ignore Rx persist error
+        }
+      }
       setActiveDocument({ imageDataUrl: dataUrl, explanation: exp, loading: false });
       speakAssistant(exp.summarySpoken);
     };
@@ -785,7 +1184,7 @@ export const App: React.FC = () => {
     clearSnoozeTimer();
     stopSpeaking();
     closeAllDrawers();
-    clearAllActiveCards();
+    clearActiveCards();
     setScamResult(null);
 
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -814,11 +1213,17 @@ export const App: React.FC = () => {
   // Feature 4: Daily Recap
   const handleDailyRecap = async () => {
     clearPromptTimers();
-    clearAllActiveCards();
-    const [mems, meds] = await Promise.all([getTodayMemories(), getTodayMedicineLogs()]);
-    setDailyRecapData({ memories: mems, medLogs: meds });
+    clearActiveCards();
+    const [mems, meds, hydration] = await Promise.all([
+      getTodayMemories(),
+      getTodayMedicineLogs(),
+      getTodayHydration()
+    ]);
+    setTodayHydration(hydration);
+    todayHydrationRef.current = hydration;
+    setDailyRecapData({ memories: mems, medLogs: meds, hydration });
 
-    if (mems.length === 0 && meds.length === 0) {
+    if (mems.length === 0 && meds.length === 0 && hydration.todayCount === 0) {
       speakAssistant(langConfig.dailyRecapEmpty);
       return;
     }
@@ -834,10 +1239,18 @@ export const App: React.FC = () => {
       meds.length > 0
         ? meds
             .slice(0, 3)
-            .map((d) => `${d.displayName} (${formatClockAndAgo(d.takenAt)})`)
+            .map((d) => `${d.displayName} (${formatClockAndAgo(d.takenAt, language)})`)
             .join(', ')
         : '0';
-    speakAssistant(langConfig.dailyRecapTemplate(memSummary, medSummary));
+    const waterLine = langConfig.waterDailyRecapLine(
+      hydration.todayCount,
+      hydration.targetGlasses
+    );
+    const spoken =
+      mems.length === 0 && meds.length === 0
+        ? `${waterLine}।`
+        : `${langConfig.dailyRecapTemplate(memSummary, medSummary)} ${waterLine}।`;
+    speakAssistant(spoken);
   };
 
   const closeAllDrawers = () => {
@@ -849,11 +1262,13 @@ export const App: React.FC = () => {
   const handleSelectLanguage = (langCode: LanguageCode) => {
     clearPromptTimers();
     clearSnoozeTimer();
+    clearActiveCards();
     stopSpeaking();
     if (activeVoiceSessionRef.current) {
       activeVoiceSessionRef.current.stop(true);
     }
 
+    setConsecutiveFailures(0);
     setLanguage(langCode);
     localStorage.setItem(LANGUAGE_STORAGE_KEY, langCode);
     setRecentHistory([]);
@@ -861,7 +1276,7 @@ export const App: React.FC = () => {
     setShowLanguageOverlay(false);
     setMicNotice(null);
 
-    if (!cloudVoiceReady && !isSpeechRecognitionSupported()) {
+    if (!cloudVoiceReadyRef.current && !isSpeechRecognitionSupported()) {
       setBrowserSupportError(
         'Offline speech recognition is not supported in this browser. Add a Gemini or Sarvam key, or open in Chrome/Edge.'
       );
@@ -878,11 +1293,17 @@ export const App: React.FC = () => {
 
   const handleLoadDemoData = async () => {
     clearPromptTimers();
+    clearSnoozeTimer();
+    setConsecutiveFailures(0);
+    setShowQuickActions(false);
     try {
       const localizedMems = getLocalizedDemoMemories(language);
       await seedDemoMemories(localizedMems);
       await seedDemoMedicineLogs(language);
+      await seedDemoPrescriptions();
+      await seedDemoHydration();
       await refreshCounts();
+      setDemoLoaded(true);
       playSuccessChime();
       setDemoNotice('Demo memories, morning BP medicine log, and SMS inbox loaded.');
       setTimeout(() => setDemoNotice(null), 3500);
@@ -952,14 +1373,17 @@ export const App: React.FC = () => {
 
   const runScamCheck = async (msg: InboxMessage) => {
     clearPromptTimers();
-    clearAllActiveCards();
+    clearActiveCards();
     setAppState('thinking');
     setAssistantText(langConfig.checkingMessageText);
 
-    const result = await checkScam(msg, language);
+    const result = await checkScam(msg, language, speechRateRef.current);
 
     setScamResult({
       verdict: result.verdict,
+      riskScore: result.riskScore,
+      scamType: result.scamType,
+      redFlags: result.redFlags,
       reason: result.reason,
       spokenReply: result.spokenReply,
       message: msg
@@ -998,13 +1422,23 @@ export const App: React.FC = () => {
     setConsecutiveFailures(0);
   };
 
-  const triggerFailureGuardrail = (replyOverride?: string, errNote?: string) => {
+  const triggerFailureGuardrail = (
+    replyOverride?: string,
+    errNote?: string,
+    isServerFailure = false
+  ) => {
     setAppState('idle');
-    const nextFailures = consecutiveFailures + 1;
-    setConsecutiveFailures(nextFailures);
     if (errNote) {
       setDebugInfo((prev) => ({ ...prev, lastError: errNote }));
     }
+
+    if (isServerFailure) {
+      speakAssistant(replyOverride || langConfig.couldNotHear);
+      return;
+    }
+
+    const nextFailures = consecutiveFailures + 1;
+    setConsecutiveFailures(nextFailures);
 
     if (nextFailures >= 2) {
       setShowQuickActions(true);
@@ -1014,7 +1448,11 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleVoiceInput = async (browserTranscript: string, audioBlob: Blob | null) => {
+  const handleVoiceInput = async (
+    browserTranscript: string,
+    audioBlob: Blob | null,
+    acousticMeta?: AcousticMeta
+  ) => {
     clearPromptTimers();
     setAppState('thinking');
 
@@ -1030,15 +1468,27 @@ export const App: React.FC = () => {
 
     let finalTranscript = browserTranscript;
     let classificationResult: ClassificationResult | null = null;
-    const cloudContext = await buildCloudContext();
+    const freshLocalTime = new Date().toLocaleString('en-IN', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    });
+    const cloudContext = await buildCloudContext(freshLocalTime);
+    const effectiveCloudReady = cloudVoiceReadyRef.current || cloudVoiceReady;
 
-    if (cloudVoiceReady && audioBlob) {
+    if (effectiveCloudReady && audioBlob) {
       setAssistantText(langConfig.oneMoment);
       const cloudResult = await transcribeAndClassify(
         audioBlob,
         language,
         pendingContext,
-        cloudContext
+        cloudContext,
+        acousticMeta,
+        speechRateRef.current
       );
 
       if (cloudResult) {
@@ -1051,12 +1501,13 @@ export const App: React.FC = () => {
       }
     }
 
-    if (!classificationResult || (classificationResult.error && !cloudVoiceReady)) {
+    if (!classificationResult || (classificationResult.error && !effectiveCloudReady)) {
       if (!browserTranscript.trim()) {
-        triggerFailureGuardrail(
-          langConfig.couldNotHear,
-          classificationResult?.serverError || classificationResult?.error
+        const rawErr = classificationResult?.serverError || classificationResult?.error || '';
+        const isServerFailure = Boolean(
+          rawErr && /http\s*(429|5\d\d)|timeout|failed|unreachable|abort|network/i.test(rawErr)
         );
+        triggerFailureGuardrail(langConfig.couldNotHear, rawErr, isServerFailure);
         return;
       }
 
@@ -1070,13 +1521,14 @@ export const App: React.FC = () => {
       finalTranscript = browserTranscript;
     } else {
       if (classificationResult.error) {
-        triggerFailureGuardrail(
-          langConfig.couldNotHear,
-          classificationResult.serverError || classificationResult.error
+        const rawErr = classificationResult.serverError || classificationResult.error || '';
+        const isServerFailure = Boolean(
+          rawErr && /http\s*(429|5\d\d)|timeout|failed|unreachable|abort|network/i.test(rawErr)
         );
+        triggerFailureGuardrail(langConfig.couldNotHear, rawErr, isServerFailure);
         return;
       }
-      setLiveTranscript(finalTranscript || classificationResult.reply || '');
+      setLiveTranscript(finalTranscript || browserTranscript || '');
     }
 
     setDebugInfo((prev) => ({
@@ -1087,6 +1539,10 @@ export const App: React.FC = () => {
       confidence: classificationResult!.confidence,
       language: classificationResult!.language || language,
       engine: classificationResult!.engine,
+      model: classificationResult!.model || serverModel || prev.model,
+      detectedTone: classificationResult!.detectedTone || 'calm',
+      audioBytes: audioBlob?.size || 0,
+      rescueApplied: classificationResult!.rescueApplied || 'none',
       sttEngine: classificationResult!.sttEngine || prev.sttEngine,
       ttsEngine: getActiveTtsEngine(),
       ttsCache: getLastTtsCache(),
@@ -1183,7 +1639,12 @@ export const App: React.FC = () => {
       }
     }
 
-    // 5. Intent Routing
+    // 5. Clear stale result cards before routing any newly recognized non-yes/no intent
+    if (classificationResult.intent !== 'yes' && classificationResult.intent !== 'no') {
+      clearActiveCards();
+    }
+
+    // 6. Intent Routing
     switch (classificationResult.intent) {
       case 'log_medicine': {
         const medKey: MedicineKey =
@@ -1204,8 +1665,21 @@ export const App: React.FC = () => {
           (classificationResult.slots.medicineKey as MedicineKey) || 'general_medicine';
         await handleCheckMedicineTrigger(
           medKey,
-          classificationResult.slots.medicineName || classificationResult.slots.item
+          classificationResult.slots.medicineName || classificationResult.slots.item,
+          Boolean(classificationResult.slots.askingSchedule)
         );
+        break;
+      }
+
+      case 'log_water': {
+        await handleLogWaterTrigger();
+        setConsecutiveFailures(0);
+        break;
+      }
+
+      case 'check_water': {
+        await handleCheckWaterTrigger();
+        setConsecutiveFailures(0);
         break;
       }
 
@@ -1294,7 +1768,7 @@ export const App: React.FC = () => {
         const itemKey = classificationResult.slots.itemKey;
         const item = classificationResult.slots.item || langConfig.defaultKeysItem;
         const place = classificationResult.slots.place || langConfig.defaultDrawerPlace;
-        clearAllActiveCards();
+        clearActiveCards();
         // Lock Turn-1 recorded audioBlob so Turn-2 "Yes" voice confirmation never overwrites it
         setPendingMemory({
           itemKey,
@@ -1311,7 +1785,7 @@ export const App: React.FC = () => {
       }
 
       case 'find_memory': {
-        clearAllActiveCards();
+        clearActiveCards();
         const matchedId = classificationResult.slots.matchedMemoryId;
         if (matchedId) {
           const allMems = await getAllMemories();
@@ -1361,7 +1835,7 @@ export const App: React.FC = () => {
       }
 
       case 'general_answer': {
-        clearAllActiveCards();
+        clearActiveCards();
         const replyText = classificationResult.reply || langConfig.greeting;
         speakAssistant(replyText);
         appendTurn(finalTranscript, replyText);
@@ -1370,7 +1844,7 @@ export const App: React.FC = () => {
       }
 
       case 'read_message': {
-        clearAllActiveCards();
+        clearActiveCards();
         setReadingMessage(activeMessage);
         setPendingReadAgain(true);
         const readText = langConfig.messageIntroTemplate(activeMessage.sender, activeMessage.text);
@@ -1383,7 +1857,7 @@ export const App: React.FC = () => {
       }
 
       case 'video_call': {
-        clearAllActiveCards();
+        clearActiveCards();
         const contact = DEMO_CONTACTS[0];
         setPendingCallContact(contact);
         const callAsk = langConfig.confirmCallTemplate(contact.name);
@@ -1393,7 +1867,7 @@ export const App: React.FC = () => {
       }
 
       case 'play_music': {
-        clearAllActiveCards();
+        clearActiveCards();
         const bhajan = getBhajanForLanguage(language);
         setActiveMusic(bhajan);
         speakAssistant(langConfig.playingBhajanTemplate(bhajan.title, bhajan.artist));
@@ -1408,7 +1882,10 @@ export const App: React.FC = () => {
     }
   };
 
-  const startListeningSession = () => {
+  const startListeningSession = (readyOverride?: boolean) => {
+    const effectiveCloudReady =
+      readyOverride !== undefined ? readyOverride : cloudVoiceReadyRef.current;
+
     clipPlaybackTokenRef.current += 1;
     setPlayingClipId(null);
     stopSpeaking();
@@ -1420,7 +1897,7 @@ export const App: React.FC = () => {
 
     const session = listen({
       language,
-      cloudVoiceReady,
+      cloudVoiceReady: effectiveCloudReady,
       onLiveTranscript: (text) => setLiveTranscript(text),
       onAudioLevel: (level) => setAudioLevel(level),
       onFallbackNotice: () => setMicNotice(langConfig.offlineOdiaNotice)
@@ -1447,7 +1924,7 @@ export const App: React.FC = () => {
 
       if (res.error === 'unsupported') {
         setBrowserSupportError(
-          cloudVoiceReady
+          effectiveCloudReady
             ? 'Microphone recording is not supported on this browser.'
             : 'Speech recognition is not supported on this browser.'
         );
@@ -1460,27 +1937,37 @@ export const App: React.FC = () => {
         return;
       }
 
-      handleVoiceInput(res.transcript, res.audioBlob);
+      handleVoiceInput(res.transcript, res.audioBlob, res.acousticMeta);
     });
   };
 
-  const handleMicTap = () => {
+  const handleMicTap = async () => {
     clearPromptTimers();
     clearSnoozeTimer();
-
-    if (appState === 'speaking') {
-      stopSpeaking();
-      startListeningSession();
-      return;
-    }
 
     if (appState === 'listening') {
       activeVoiceSessionRef.current?.stop(false);
       return;
     }
 
+    if (appState === 'speaking') {
+      stopSpeaking();
+      let ready = cloudVoiceReadyRef.current;
+      if (!ready) {
+        const check = await refreshServerHealth(900);
+        ready = check.ready;
+      }
+      startListeningSession(ready);
+      return;
+    }
+
     if (appState === 'idle') {
-      startListeningSession();
+      let ready = cloudVoiceReadyRef.current;
+      if (!ready) {
+        const check = await refreshServerHealth(900);
+        ready = check.ready;
+      }
+      startListeningSession(ready);
     }
   };
 
@@ -1494,12 +1981,45 @@ export const App: React.FC = () => {
       priyaReminder ||
       activeDocument ||
       dailyRecapData ||
+      waterReminderCard ||
       pendingCallContact ||
       activeCallContact ||
       activeMusic ||
       readingMessage ||
+      pendingReadAgain ||
       showQuickActions
   );
+
+  const isBusyForHydration = Boolean(
+    appState !== 'idle' ||
+      hasAnyActiveCard ||
+      sosActive ||
+      scamResult ||
+      showLanguageOverlay ||
+      showPriyaDrawer ||
+      showInboxDrawer ||
+      showDocsDrawer
+  );
+
+  useEffect(() => {
+    hydrationBusyRef.current = isBusyForHydration;
+    if (isBusyForHydration) {
+      if (idleDelayWaterTimerRef.current) {
+        clearTimeout(idleDelayWaterTimerRef.current);
+        idleDelayWaterTimerRef.current = null;
+      }
+      return;
+    }
+
+    if (pendingDueWaterRef.current && checkIfWaterReminderDue()) {
+      idleDelayWaterTimerRef.current = setTimeout(() => {
+        idleDelayWaterTimerRef.current = null;
+        if (!hydrationBusyRef.current && checkIfWaterReminderDue()) {
+          void triggerWaterReminderCard(false);
+        }
+      }, 3000);
+    }
+  }, [checkIfWaterReminderDue, isBusyForHydration, triggerWaterReminderCard]);
 
   return (
     <div className={`smriti-shell ${largeText ? 'ultra-large' : ''}`}>
@@ -1515,11 +2035,12 @@ export const App: React.FC = () => {
         </div>
         <div className="top-actions">
           <button
-            className="demo-data-btn"
+            type="button"
+            className={`demo-data-btn ${demoLoaded ? 'demo-loaded' : ''}`}
             onClick={handleLoadDemoData}
             aria-label="Load Demo Data"
           >
-            Demo Data
+            {demoLoaded ? '✓ Demo Ready' : 'Demo Data'}
           </button>
           <button
             className="lang-pill-btn"
@@ -1548,42 +2069,52 @@ export const App: React.FC = () => {
         <div className="debug-panel">
           <div className="debug-title">⚙️ Smriti System Inspector (Triple-Tap Active)</div>
           <div className="debug-row">
+            <strong>Model Used:</strong> {debugInfo.model || serverModel} |{' '}
+            <strong>API Keys:</strong> Gemini: {geminiConfigured ? 'Yes ✓' : 'No'} / Sarvam:{' '}
+            {sarvamConfigured ? 'Yes ✓' : 'No'}
+          </div>
+          <div className="debug-row">
             <strong>STT Engine:</strong> {debugInfo.sttEngine}
           </div>
           <div className="debug-row">
             <strong>TTS Engine:</strong> {getActiveTtsEngine() || debugInfo.ttsEngine} |{' '}
-            <strong>TTS Cache:</strong> {getLastTtsCache() || debugInfo.ttsCache}
+            <strong>Cache:</strong> {getLastTtsCache() || debugInfo.ttsCache} |{' '}
+            <strong>Last TTS Latency:</strong>{' '}
+            {getLastTtsLatencyMs() || debugInfo.ttsLatencyMs || 0} ms
+          </div>
+          <div className="debug-row">
+            <strong>Detected Tone:</strong> {debugInfo.detectedTone || 'calm'} |{' '}
+            <strong>Audio Bytes:</strong>{' '}
+            {debugInfo.audioBytes ?? (debugInfo.lastAudioClip?.bytes || 0)}
+          </div>
+          <div className="debug-row">
+            <strong>Raw Transcript:</strong> {debugInfo.rawTranscript || '(none)'}
+          </div>
+          <div className="debug-row">
+            <strong>Intent:</strong> {debugInfo.intent} |{' '}
+            <strong>Rescue Applied:</strong> {debugInfo.rescueApplied || 'none'} |{' '}
+            <strong>Confidence:</strong> {Math.round(debugInfo.confidence * 100)}%
+          </div>
+          <div className="debug-row">
+            <strong>Slots:</strong> {JSON.stringify(debugInfo.slots)}
           </div>
           <div className="debug-row">
             <strong>Speech Rate:</strong> {speechRate.toUpperCase()} |{' '}
             <strong>Large Text:</strong> {largeText ? 'ON' : 'OFF'}
           </div>
           <div className="debug-row">
-            <strong>Intent:</strong> {debugInfo.intent} ({Math.round(debugInfo.confidence * 100)}%)
-          </div>
-          <div className="debug-row">
-            <strong>Slots:</strong> {JSON.stringify(debugInfo.slots)}
-          </div>
-          <div className="debug-row">
-            <strong>Raw Transcript:</strong> {debugInfo.rawTranscript || '(none)'}
-          </div>
-          <div className="debug-row">
-            <strong>API Keys:</strong> Gemini: {geminiConfigured ? 'Configured ✓' : 'Not set'} |
-            Sarvam: {sarvamConfigured ? 'Configured ✓' : 'Not set'} (Model: {serverModel})
+            <strong>Last Server Error:</strong>{' '}
+            {getLastTtsError() || debugInfo.lastError || '(none)'}
           </div>
           <div className="debug-row">
             <strong>Saved Memories:</strong> {memoriesCount} |{' '}
-            <strong>Today's Med Logs:</strong> {todayMedLogs.length}
+            <strong>Today Meds:</strong> {todayMedLogs.length}
           </div>
           <div className="debug-row">
             <strong>Recorded Clip:</strong>{' '}
             {debugInfo.lastAudioClip
               ? `hasAudio: ${debugInfo.lastAudioClip.hasAudio}, bytes: ${debugInfo.lastAudioClip.bytes}`
               : 'none'}
-          </div>
-          <div className="debug-row">
-            <strong>Last Server Error:</strong>{' '}
-            {getLastTtsError() || debugInfo.lastError || '(none)'}
           </div>
           <div className="debug-row">
             <strong>Last Event:</strong> {debugInfo.lastEvent}
@@ -1607,14 +2138,29 @@ export const App: React.FC = () => {
               onClick={async () => {
                 await clearAllMemories();
                 await clearMedicineLogs();
+                await clearPrescriptionRules();
+                await clearHydrationLogs();
+                waterSnoozeUntilRef.current = 0;
+                pendingDueWaterRef.current = false;
+                if (waterSnoozeTimerRef.current) {
+                  clearTimeout(waterSnoozeTimerRef.current);
+                  waterSnoozeTimerRef.current = null;
+                }
+                if (idleDelayWaterTimerRef.current) {
+                  clearTimeout(idleDelayWaterTimerRef.current);
+                  idleDelayWaterTimerRef.current = null;
+                }
+                setHydrationSettings(getHydrationSettings());
                 setFamilyAlerts([]);
                 setRecentHistory([]);
                 recentHistoryRef.current = [];
                 setUnreadAlerts(0);
                 setHasUrgentUnread(false);
+                setConsecutiveFailures(0);
                 setSpeechRate('normal');
                 setLargeText(false);
-                clearAllActiveCards();
+                setDemoLoaded(false);
+                clearActiveCards();
                 await refreshCounts();
                 setDebugInfo((p) => ({ ...p, lastEvent: 'All Smriti data reset' }));
               }}
@@ -1672,9 +2218,7 @@ export const App: React.FC = () => {
               )}
             </p>
             {!doubleDoseWarning.earlierDose.audioBlob && (
-              <div className="recall-item-time">
-                Demo sample (record your own voice to hear playback)
-              </div>
+              <div className="recall-item-time">{langConfig.demoSampleNotice}</div>
             )}
             <button
               type="button"
@@ -1697,11 +2241,11 @@ export const App: React.FC = () => {
             >
               {playingClipId === `dd_${doubleDoseWarning.earlierDose.id}`
                 ? doubleDoseWarning.earlierDose.audioBlob
-                  ? '🔊 Playing your voice...'
-                  : '🔊 Playing note...'
+                  ? `🔊 ${langConfig.playingVoiceLabel}`
+                  : `🔊 ${langConfig.playingNoteLabel}`
                 : doubleDoseWarning.earlierDose.audioBlob
                 ? `🔊 ${langConfig.playEarlierVoiceLabel}`
-                : '🔊 Read Saved Note Again'}
+                : `🔊 ${langConfig.readSavedNoteAgainLabel}`}
             </button>
             <button
               type="button"
@@ -1711,6 +2255,7 @@ export const App: React.FC = () => {
                 clipPlaybackTokenRef.current += 1;
                 setPlayingClipId(null);
                 clearPromptTimers();
+                clearSnoozeTimer();
                 stopSpeaking();
                 setDoubleDoseWarning(null);
                 speakAssistant(langConfig.cancelledReply);
@@ -1762,6 +2307,7 @@ export const App: React.FC = () => {
                 onClick={(e) => {
                   e.stopPropagation();
                   clearPromptTimers();
+                  clearSnoozeTimer();
                   setPendingMedicine(null);
                   speakAssistant(langConfig.cancelledReply);
                 }}
@@ -1771,90 +2317,145 @@ export const App: React.FC = () => {
             </div>
           </div>
         ) : checkMedicineResult ? (
-          /* F1-C. CHECK MEDICINE STATUS CARD */
-          <div
-            className={`action-card ${
-              checkMedicineResult.dose ? 'card-med-taken' : 'card-med-pending'
-            }`}
-          >
-            <div
-              className={
-                checkMedicineResult.dose ? 'med-status-badge-ok' : 'med-status-badge-pending'
-              }
-            >
-              {checkMedicineResult.dose
-                ? `✓ ${langConfig.alreadyTakenTitle}`
-                : langConfig.notTakenYetTitle}
-            </div>
-            <div className="assistant-text-large">{checkMedicineResult.displayName}</div>
-            {checkMedicineResult.dose ? (
-              <>
-                <div className="med-earlier-pill">
-                  {formatClockAndAgo(checkMedicineResult.dose.takenAt)}
-                </div>
-                {!checkMedicineResult.dose.audioBlob && (
-                  <div className="recall-item-time">
-                    Demo sample (record your own voice to hear playback)
-                  </div>
+          /* F1-C. CHECK MEDICINE STATUS + DOCTOR PRESCRIPTION SCHEDULE CARD */
+          (() => {
+            const sched = checkMedicineResult.scheduleInfo || null;
+            const schedView = sched
+              ? formatScheduleSpeech(sched, sched.rule, language, new Date())
+              : null;
+            const isTakenCompleted =
+              Boolean(checkMedicineResult.dose) &&
+              (!sched || sched.status === 'completed_today');
+            const isDue = sched?.status === 'due_now';
+            const isMissed =
+              sched?.status === 'missed_today_next_tomorrow' ||
+              sched?.status === 'upcoming_today_with_missed_earlier';
+            const cardThemeClass = isTakenCompleted
+              ? 'card-med-taken'
+              : isDue
+              ? 'card-med-due'
+              : isMissed && !checkMedicineResult.dose
+              ? 'card-med-missed'
+              : checkMedicineResult.dose && !sched
+              ? 'card-med-taken'
+              : 'card-med-pending';
+            const badgeThemeClass = isTakenCompleted
+              ? 'med-status-badge-ok'
+              : isDue
+              ? 'med-status-badge-due'
+              : isMissed && !checkMedicineResult.dose
+              ? 'med-status-badge-missed'
+              : checkMedicineResult.dose && !sched
+              ? 'med-status-badge-ok'
+              : 'med-status-badge-pending';
+            const statusBadgeLabel = schedView
+              ? schedView.statusBadge
+              : checkMedicineResult.dose
+              ? `✓ ${langConfig.alreadyTakenTitle}`
+              : langConfig.notTakenYetTitle;
+
+            return (
+              <div className={`action-card ${cardThemeClass}`}>
+                <div className={badgeThemeClass}>{statusBadgeLabel}</div>
+                <div className="assistant-text-large">{checkMedicineResult.displayName}</div>
+
+                {checkMedicineResult.dose && (
+                  <>
+                    <div className="med-earlier-pill">
+                      ✓ {formatClockAndAgo(checkMedicineResult.dose.takenAt, language)}
+                    </div>
+                    {!checkMedicineResult.dose.audioBlob && (
+                      <div className="recall-item-time">{langConfig.demoSampleNotice}</div>
+                    )}
+                    <button
+                      type="button"
+                      className={`giant-button btn-playback ${
+                        playingClipId === `med_${checkMedicineResult.dose.id}` ? 'is-playing' : ''
+                      }`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const d = checkMedicineResult.dose!;
+                        replayRecordVoiceInPlace(
+                          `med_${d.id}`,
+                          d.audioBlob,
+                          `${langConfig.alreadyTakenTitle}: ${d.displayName} (${formatClockAndAgo(
+                            d.takenAt,
+                            language
+                          )})`,
+                          d.language || language
+                        );
+                      }}
+                    >
+                      {playingClipId === `med_${checkMedicineResult.dose.id}`
+                        ? checkMedicineResult.dose.audioBlob
+                          ? `🔊 ${langConfig.playingVoiceLabel}`
+                          : `🔊 ${langConfig.playingNoteLabel}`
+                        : checkMedicineResult.dose.audioBlob
+                        ? `🔊 ${langConfig.playMyVoiceAgainLabel}`
+                        : `🔊 ${langConfig.readSavedNoteAgainLabel}`}
+                    </button>
+                  </>
                 )}
+
+                {sched && schedView && (
+                  <>
+                    <div className="med-rx-box">
+                      <div className="med-rx-box-head">
+                        <span className="med-rx-box-title">
+                          💊 {getDoctorRxHeaderLabel(language)}
+                        </span>
+                        <span className="med-rx-pattern-pill">{sched.rule.patternCode}</span>
+                      </div>
+                      <div className="med-rx-doctor-line">
+                        {sched.rule.medicineName} · {sched.rule.doctorName}
+                      </div>
+                      <div className="med-rx-slot-line">{schedView.slotSummary}</div>
+                    </div>
+
+                    <div className="med-next-dose-pill">{schedView.nextDoseHighlight}</div>
+
+                    {schedView.safetyNote && (
+                      <div className="med-safety-note">⚠ {schedView.safetyNote}</div>
+                    )}
+                  </>
+                )}
+
+                {(!checkMedicineResult.dose || sched?.status === 'due_now') && (
+                  <button
+                    type="button"
+                    className="giant-button btn-yes"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      commitMedicineLog(
+                        checkMedicineResult.medicineKey,
+                        checkMedicineResult.displayName,
+                        'Manual confirm',
+                        null
+                      );
+                    }}
+                  >
+                    ✓ {langConfig.iJustTookItLabel}
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  className={`giant-button btn-playback ${
-                    playingClipId === `med_${checkMedicineResult.dose.id}` ? 'is-playing' : ''
-                  }`}
+                  className="giant-button btn-secondary"
                   onClick={(e) => {
                     e.stopPropagation();
-                    const d = checkMedicineResult.dose!;
-                    replayRecordVoiceInPlace(
-                      `med_${d.id}`,
-                      d.audioBlob,
-                      `${langConfig.alreadyTakenTitle}: ${d.displayName} (${formatClockAndAgo(
-                        d.takenAt
-                      )})`,
-                      d.language || language
-                    );
+                    clipPlaybackTokenRef.current += 1;
+                    setPlayingClipId(null);
+                    clearPromptTimers();
+                    clearSnoozeTimer();
+                    stopSpeaking();
+                    setCheckMedicineResult(null);
                   }}
                 >
-                  {playingClipId === `med_${checkMedicineResult.dose.id}`
-                    ? checkMedicineResult.dose.audioBlob
-                      ? '🔊 Playing your voice...'
-                      : '🔊 Playing note...'
-                    : checkMedicineResult.dose.audioBlob
-                    ? '🔊 Play My Voice Again'
-                    : '🔊 Read Saved Note Again'}
+                  {langConfig.doneBtnLabel}
                 </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="giant-button btn-yes"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  commitMedicineLog(
-                    checkMedicineResult.medicineKey,
-                    checkMedicineResult.displayName,
-                    'Manual confirm',
-                    null
-                  );
-                }}
-              >
-                ✓ {langConfig.iJustTookItLabel}
-              </button>
-            )}
-            <button
-              type="button"
-              className="giant-button btn-secondary"
-              onClick={(e) => {
-                e.stopPropagation();
-                clipPlaybackTokenRef.current += 1;
-                setPlayingClipId(null);
-                stopSpeaking();
-                setCheckMedicineResult(null);
-              }}
-            >
-              {langConfig.doneBtnLabel}
-            </button>
-          </div>
+              </div>
+            );
+          })()
         ) : priyaReminder ? (
           /* F1-D. MESSAGE FROM PRIYA CARD */
           <div className="action-card card-priya-msg">
@@ -1948,6 +2549,8 @@ export const App: React.FC = () => {
                   <button
                     className="giant-button btn-secondary"
                     onClick={() => {
+                      clearPromptTimers();
+                      clearSnoozeTimer();
                       stopSpeaking();
                       setActiveDocument(null);
                     }}
@@ -1958,18 +2561,65 @@ export const App: React.FC = () => {
               </>
             ) : null}
           </div>
+        ) : waterReminderCard ? (
+          /* F5. CALM HYDRATION REMINDER ("DRINK WATER") CARD */
+          <div className="action-card card-water-reminder">
+            <div className="water-badge">{langConfig.waterReminderBadge}</div>
+            <div className="water-icon-circle" aria-hidden="true">
+              <svg
+                width="30"
+                height="30"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#0284C7"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+              </svg>
+            </div>
+            <div className="assistant-text-large">{langConfig.waterReminderPrompt}</div>
+            <div className="water-progress-pill">
+              {langConfig.waterProgressLabel(waterReminderCard.count, waterReminderCard.target)}
+            </div>
+            <button
+              type="button"
+              className="giant-button btn-water-primary"
+              onClick={() => handleLogWaterTrigger()}
+            >
+              ✓ {langConfig.waterDrankBtnLabel}
+            </button>
+            <button
+              type="button"
+              className="giant-button btn-secondary"
+              onClick={handleSnoozeWater}
+            >
+              {langConfig.waterSnoozeBtnLabel}
+            </button>
+          </div>
         ) : dailyRecapData ? (
           /* F4. TODAY'S SUMMARY RECAP CARD */
           <div className="action-card">
             <div className="doc-result-title">📋 {langConfig.dailyRecapTitle}</div>
-            {dailyRecapData.memories.length === 0 && dailyRecapData.medLogs.length === 0 ? (
+            {dailyRecapData.memories.length === 0 &&
+            dailyRecapData.medLogs.length === 0 &&
+            dailyRecapData.hydration.todayCount === 0 ? (
               <div className="assistant-text-large">{langConfig.dailyRecapEmpty}</div>
             ) : (
               <div className="recap-list">
+                <div className="recap-row recap-water">
+                  <span>
+                    {langConfig.waterDailyRecapLine(
+                      dailyRecapData.hydration.todayCount,
+                      dailyRecapData.hydration.targetGlasses
+                    )}
+                  </span>
+                </div>
                 {dailyRecapData.medLogs.map((d) => (
                   <div key={d.id} className="recap-row recap-med">
                     <span>💊 {d.displayName}</span>
-                    <span>{formatClockAndAgo(d.takenAt)}</span>
+                    <span>{formatClockAndAgo(d.takenAt, language)}</span>
                   </div>
                 ))}
                 {dailyRecapData.memories.map((m) => (
@@ -1982,7 +2632,11 @@ export const App: React.FC = () => {
             )}
             <button
               className="giant-button btn-secondary"
-              onClick={() => setDailyRecapData(null)}
+              onClick={() => {
+                clearPromptTimers();
+                stopSpeaking();
+                setDailyRecapData(null);
+              }}
             >
               ✓ {langConfig.doneBtnLabel}
             </button>
@@ -2024,10 +2678,10 @@ export const App: React.FC = () => {
               <div className="recall-item-place">{activeRecall.item.place}</div>
               <div className="recall-item-time">
                 {activeRecall.item.audioBlob && activeRecall.item.audioBlob.size > 0
-                  ? 'Recorded: ' + formatTime(activeRecall.item.timestamp)
+                  ? `${langConfig.recordedPrefix} ${formatTime(activeRecall.item.timestamp, language)}`
                   : activeRecall.item.isDemo
-                  ? 'Demo sample (record your own voice to hear playback)'
-                  : 'Saved note: ' + formatTime(activeRecall.item.timestamp)}
+                  ? langConfig.demoSampleNotice
+                  : `${langConfig.savedNotePrefix} ${formatTime(activeRecall.item.timestamp, language)}`}
               </div>
             </div>
             <button
@@ -2048,11 +2702,11 @@ export const App: React.FC = () => {
             >
               {playingClipId === `mem_${activeRecall.item.id}`
                 ? activeRecall.item.audioBlob
-                  ? '🔊 Playing your voice...'
-                  : '🔊 Playing note...'
+                  ? `🔊 ${langConfig.playingVoiceLabel}`
+                  : `🔊 ${langConfig.playingNoteLabel}`
                 : activeRecall.item.audioBlob
-                ? '🔊 Play My Voice Again'
-                : '🔊 Read Saved Note Again'}
+                ? `🔊 ${langConfig.playMyVoiceAgainLabel}`
+                : `🔊 ${langConfig.readSavedNoteAgainLabel}`}
             </button>
             <button
               type="button"
@@ -2061,11 +2715,13 @@ export const App: React.FC = () => {
                 e.stopPropagation();
                 clipPlaybackTokenRef.current += 1;
                 setPlayingClipId(null);
+                clearPromptTimers();
+                clearSnoozeTimer();
                 stopSpeaking();
                 setActiveRecall(null);
               }}
             >
-              ✓ {langConfig.doneBtnLabel}
+              ✓ {langConfig.doneBackLabel}
             </button>
           </div>
         ) : ambiguousMatches ? (
@@ -2371,9 +3027,11 @@ export const App: React.FC = () => {
 
       {/* FEATURE 3: CALM HIGH-CONTRAST SOS SCREEN */}
       {sosActive && (
-        <div className="sos-overlay" role="dialog" aria-label="Calm SOS Help">
+        <div className="sos-overlay" role="dialog" aria-label={langConfig.sosTitle}>
           <div className="sos-card">
-            <div className="sos-header-strip">🚨 {langConfig.sosTitle}</div>
+            <div className="sos-header-strip">
+              🚨 {langConfig.sosTitle} · {langConfig.sosCalmBadge}
+            </div>
             <div className="sos-body">
               <p className="sos-reassurance-text">{langConfig.sosReassurance}</p>
               {sosCallBanner && <div className="sos-call-banner">{sosCallBanner}</div>}
@@ -2382,7 +3040,9 @@ export const App: React.FC = () => {
                 className="giant-button btn-yes sos-giant-btn"
                 onClick={() => {
                   setSosCallBanner(
-                    `${DEMO_CONTACTS[0].name} (${DEMO_CONTACTS[0].phone}) — Opening phone dialer...`
+                    `${DEMO_CONTACTS[0].name} (${DEMO_CONTACTS[0].phone}) — ${langConfig.callingTemplate(
+                      DEMO_CONTACTS[0].name
+                    )}`
                   );
                 }}
               >
@@ -2392,14 +3052,17 @@ export const App: React.FC = () => {
                 href="tel:108"
                 className="giant-button btn-no sos-giant-btn"
                 onClick={() => {
-                  setSosCallBanner('108 Ambulance — Opening emergency dialer...');
+                  setSosCallBanner(`108 — ${langConfig.call108Label}`);
                 }}
               >
                 🚑 {langConfig.call108Label}
               </a>
               <button
+                type="button"
                 className="giant-button btn-secondary sos-giant-btn"
                 onClick={() => {
+                  clearPromptTimers();
+                  clearSnoozeTimer();
                   stopSpeaking();
                   setSosActive(false);
                   setSosCallBanner(null);
@@ -2410,7 +3073,7 @@ export const App: React.FC = () => {
                       minute: '2-digit'
                     }),
                     severity: 'MED_TAKEN',
-                    messagePreview: 'Maa tapped "I am okay now"',
+                    messagePreview: langConfig.cancelSosLabel,
                     note: 'Maa marked herself okay'
                   });
                   speakAssistant(langConfig.sosCancelledReply);
@@ -2435,36 +3098,56 @@ export const App: React.FC = () => {
           </div>
           <h2 className="scam-title">
             {scamResult.verdict === 'SCAM'
-              ? 'SCAM DETECTED'
+              ? langConfig.scamDetectedTitle
               : scamResult.verdict === 'SUSPICIOUS'
-              ? 'SUSPICIOUS MESSAGE'
-              : 'LOOKS SAFE'}
+              ? langConfig.suspiciousTitle
+              : langConfig.safeTitle}
           </h2>
+          {scamResult.scamType && (
+            <div className="scam-type-badge">
+              {scamResult.scamType}
+              {typeof scamResult.riskScore === 'number' && scamResult.verdict !== 'SAFE'
+                ? ` (${scamResult.riskScore}%)`
+                : ''}
+            </div>
+          )}
           <div className="scam-spoken-box">{scamResult.spokenReply}</div>
+          {scamResult.redFlags && scamResult.redFlags.length > 0 && (
+            <div className="scam-flags-list">
+              {scamResult.redFlags.map((flag, i) => (
+                <span key={i} className="scam-flag-pill">
+                  ⚑ {flag}
+                </span>
+              ))}
+            </div>
+          )}
           <p className="scam-reason">
-            <strong>Why:</strong> {scamResult.reason}
+            <strong>{langConfig.whyLabel}</strong> {scamResult.reason}
           </p>
-          <div style={{ fontSize: '15px', opacity: 0.9, marginBottom: '20px' }}>
-            Sender: {scamResult.message.sender}
-            {scamResult.verdict === 'SCAM' && ' • 🔔 Alert sent to Priya'}
+          <div style={{ fontSize: '15px', opacity: 0.92, marginBottom: '20px' }}>
+            {langConfig.senderLabel} {scamResult.message.sender}
+            {scamResult.verdict === 'SCAM' && ` • 🔔 ${langConfig.alertSentPriyaNote}`}
           </div>
           <button
+            type="button"
             className="btn-dismiss-scam"
             onClick={() => {
               clearPromptTimers();
+              clearSnoozeTimer();
               stopSpeaking();
               setScamResult(null);
             }}
           >
-            Done / Back
+            {langConfig.doneBackLabel}
           </button>
         </div>
       )}
 
       {/* FLOATING BOTTOM 3-TAB DOCK */}
       <div className="bottom-dock-wrapper">
-        <nav className="bottom-dock">
+        <nav className="bottom-dock" aria-label="Caregiver and sample drawers">
           <button
+            type="button"
             className={`dock-tab-btn ${showPriyaDrawer ? 'tab-active' : ''}`}
             onClick={() => {
               clearPromptTimers();
@@ -2478,17 +3161,35 @@ export const App: React.FC = () => {
               }
             }}
           >
-            <span>Priya's Phone</span>
-            <span
-              className={`tab-badge ${
-                hasUrgentUnread && !showPriyaDrawer ? 'badge-urgent-pulse' : ''
-              }`}
+            <svg
+              className="dock-tab-icon"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
             >
-              {unreadAlerts > 0 ? unreadAlerts : familyAlerts.length}
-            </span>
+              <rect x="6" y="2" width="12" height="20" rx="3" />
+              <line x1="12" y1="18" x2="12.01" y2="18" />
+            </svg>
+            <span>Priya's Phone</span>
+            {unreadAlerts > 0 && (
+              <span
+                className={`tab-badge ${
+                  hasUrgentUnread && !showPriyaDrawer ? 'badge-urgent-pulse' : ''
+                }`}
+              >
+                {unreadAlerts}
+              </span>
+            )}
           </button>
 
           <button
+            type="button"
             className={`dock-tab-btn ${showInboxDrawer ? 'tab-active' : ''}`}
             onClick={() => {
               clearPromptTimers();
@@ -2497,11 +3198,25 @@ export const App: React.FC = () => {
               setShowDocsDrawer(false);
             }}
           >
+            <svg
+              className="dock-tab-icon"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
             <span>Test Inbox</span>
-            <span className="tab-badge badge-neutral">{DEMO_INBOX.length}</span>
           </button>
 
           <button
+            type="button"
             className={`dock-tab-btn ${showDocsDrawer ? 'tab-active' : ''}`}
             onClick={() => {
               clearPromptTimers();
@@ -2510,8 +3225,24 @@ export const App: React.FC = () => {
               setShowInboxDrawer(false);
             }}
           >
+            <svg
+              className="dock-tab-icon"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <line x1="8" y1="13" x2="16" y2="13" />
+              <line x1="8" y1="17" x2="13" y2="17" />
+            </svg>
             <span>Demo Docs</span>
-            <span className="tab-badge badge-neutral">3</span>
           </button>
         </nav>
       </div>
@@ -2530,7 +3261,7 @@ export const App: React.FC = () => {
           replayRecordVoiceInPlace(
             `priya_${dose.id}`,
             dose.audioBlob,
-            `${dose.displayName} (${formatClockAndAgo(dose.takenAt)})`,
+            `${dose.displayName} (${formatClockAndAgo(dose.takenAt, dose.language || language)})`,
             dose.language || language
           );
         }}
@@ -2544,6 +3275,12 @@ export const App: React.FC = () => {
         }}
         onSelectDocPreset={handleExplainPreset}
         onUploadDocumentFile={handleUploadDocumentFile}
+        hydrationSettings={hydrationSettings}
+        todayHydration={todayHydration}
+        onUpdateHydrationSettings={handleUpdateHydrationSettings}
+        onSendWaterReminderNow={() => {
+          void triggerWaterReminderCard(true);
+        }}
         takePhotoLabel={langConfig.takePhotoLabel}
         showDocTitle={langConfig.showDocTitle}
       />

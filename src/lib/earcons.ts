@@ -68,3 +68,8 @@ export function playAlertChime(): void {
   playTone(659.25, 0, 0.14, 0.08, 'triangle');
   playTone(880.0, 0.12, 0.22, 0.09, 'triangle');
 }
+
+export function playWaterChime(): void {
+  playTone(587.33, 0, 0.11, 0.05, 'sine');
+  playTone(880.0, 0.09, 0.18, 0.06, 'sine');
+}
