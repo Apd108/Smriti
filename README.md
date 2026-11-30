@@ -11,7 +11,7 @@
 Tarang boots cleanly out-of-the-box with **no `.env` file and zero API keys**:
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/Apd108/Tarang.git
 cd Tarang
 docker compose up --build
 ```
