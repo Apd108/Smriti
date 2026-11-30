@@ -1,3 +1,16 @@
+import {
+  MEDICINE_CODE_MIX_REGEX,
+  BEDTIME_QUERY_REGEX,
+  ALL_MEDICINES_QUERY_REGEX,
+  GENERIC_DEFLECTION_REGEX,
+  SOS_HEALTH_REGEX,
+  DAILY_RECAP_QUERY_REGEX,
+  SCAM_SHIELD_QUERY_REGEX,
+  MUSIC_GENERIC_REQUEST_REGEX,
+  MUSIC_ANYTHING_CHOICE_REGEX,
+  resolveMusicTurn
+} from './languageKnowledge';
+
 export interface DetectiveScamResult {
   verdict: 'SCAM' | 'SUSPICIOUS' | 'SAFE';
   riskScore: number;
@@ -300,7 +313,7 @@ export function looksLikeMostlyEnglish(text: string): boolean {
 }
 
 export const MEDICINE_KEYWORD_REGEX =
-  /\b(medicine|medicines|pill|pills|tablet|tablets|med|meds|dose|dosage|bp|blood pressure|sugar|diabetes|thyroid|heart|amlong|metformin|thyronorm|ecosprin|aspirin|dawai|dawa|goli|goliyan|marunthu|maathirai|mandu|matra|oushadh|aushadh|ausadha|oshudh|aushadhi|gulika|marunnu|batika)\b|दवाई|दवा|गोली|गोलियाँ|टैबलेट|बीपी|शुगर|थायराइड|दिल|ଔଷଧ|ବଟିକା|ଟାବଲେଟ୍|ଟାବଲେଟ|ପିଲ୍|ବିପି|ବି\.?ପି|ସୁଗାର|ମଧୁମେହ|ଥାଇରଏଡ୍|ହାର୍ଟ|മരുന്ന്|ഗുളിക|ടാബ്‌ലെറ്റ്|ടാബ്ലറ്റ്|ബി\.?പി|ഷുഗർ|തൈറോയ്ഡ്|ഹൃദയ|மருந்து|மாத்திரை|டேப்லெட்|பிபி|சர்க்கரை|మందు|మాత్ర|టాబ్లెట్|బీపీ|షుగర్|ওষুধ|ট্যাবলেট|বিপি|সুগার|औषध|गोळी|साखर/i;
+  /\b(medicine|medicines|pill|pills|tablet|tablets|med|meds|dose|dosage|bp|blood pressure|sugar|diabetes|thyroid|heart|amlong|metformin|thyronorm|ecosprin|aspirin|dawai|dawa|goli|goliyan|marunthu|maathirai|mandu|matra|oushadh|aushadh|ausadha|oshudh|aushadhi|gulika|marunnu|batika|capsule|capsules|tab|tabs|goliya|davai)\b|दवाई|दवा|गोली|गोलियाँ|टैबलेट|मेडिसिन|बीपी|शुगर|थायराइड|दिल|ଔଷଧ|ବଟିକା|ଟାବଲେଟ୍|ଟାବଲେଟ|ପିଲ୍|ବିପି|ବି\.?ପି|ସୁଗାର|ମଧୁମେହ|ଥାଇରଏଡ୍|ହାର୍ଟ|ମେଡ଼ିସିନ୍|ମେଡ|ମେଡ଼ିସିନ|ମରୁନ|ମରୁନ୍|ଡୋଜ୍|മരുന്ന്|ഗുളിക|ടാബ്‌ലെറ്റ്|ടാബ്ലറ്റ്|ബി\.?പി|ഷുഗർ|തൈറോയ്ഡ്|ഹൃദയ|മെഡിസിൻ|മെഡിസിന്|ഡോസ്|மருந்து|மாத்திரை|டேப்லெட்|பிபி|சர்க்கரை|மெடிசின்|மெடிசன்|కేప்சூல்|మందు|మాత్ర|మాత్రలు|టాబ్లెట్|బీపీ|షుగర్|మెడిసిన్|మెడిసన్|డోస్|ఔషధం|ওষুধ|ট্যাবলেট|বড়ি|বিপি|সুগার|মেডিসিন|মেডিসন|ক্যাপসুল|ডোজ|ওষুধপত্র|औषध|गोळी|गोळ्या|साखर|टॅबलेट|मेडिसिन|कॅप्सुल|डोज/i;
 
 export const SCHEDULE_QUESTION_REGEX =
   /\b(when should i take|when to take|when do i take|when is my next|when is the next|next dose|next\s+\w*\s*(?:tablet|pill|dose|medicine|goli|dawai)|medicine schedule|tablet schedule|pill schedule|dose timing|what does (?:the|my) prescription say|according to.*(?:doctor|prescription)|as per.*(?:doctor|prescription)|doctor'?s?\s+prescription.*when|hisaab se|kab leni|kab khani|agli\s+(?:goli|dawai|dose))\b|पर्ची के हिसाब|डॉक्टर के अनुसार.*(?:दवा|गोली|कब)|प्रेसक्रिप्शन के अनुसार|अगली\s*(?:दवा|गोली)|ପ୍ରେସକ୍ରିପସନ୍\s*ଅନୁସାରେ|ଡାକ୍ତରଙ୍କ.*ଅନୁସାରେ|କେତେବେଳେ\s*(?:ଖାଇବି|ନେବି|ଖାଇବାର)|ପରବର୍ତ୍ତୀ\s*(?:ଔଷଧ|ବଟିକା|ଟାବଲେଟ୍|ଡୋଜ୍)|കുറിപ്പടി\s*പ്രകാരം|ഡോക്ടറുടെ.*പ്രകാരം|എപ്പോൾ\s*(?:കഴിക്കണം|കഴിക്കേണ്ടത്)|അടുത്ത\s*(?:മരുന്ന്|ഗുളിക|ഡോസ്)|மருந்து சீட்டு(?:ப்)?படி|எப்போது\s*(?:சாப்பிட|எடுக்க)|அடுத்த\s*(?:மாத்திரை|மருந்து)|ప్రిస్క్రిప్షన్\s*ప్రకారం|ఎప్పుడు\s*(?:వేసుకోవాలి|తీసుకోవాలి)|తర్వాతి\s*(?:మాత్ర|మందు)|প্রেসক্রিপশন\s*অনুযায়ী|কখন\s*(?:খাব|নেব)|পরের\s*(?:ওষুধ|বড়ি)|प्रिस्क्रिप्शननुसार|डॉक्टरांच्या सल्ल्यानुसार|केव्हा\s*(?:घ्यायची|खायची)|पुढची\s*गोळी/i;
@@ -317,11 +330,9 @@ export const WATER_LOG_CUE_REGEX =
 export const TIME_DATE_QUESTION_REGEX =
   /\b(what is the time|what'?s the time|what time|time now|current time|time is it|tell me the time|what day|today'?s date|what date|which day|kya time|time kya|kitne baje|samay kya|samay|aaj kya din|aaj ki tarikh|bajila|bajichi|samayam|keta hela|kete hela|kota baje|kiti vajle|enna time|samayam entha)\b|समय क्या|कितने बजे|आज क्या दिन|तारीख|ଟାଇମ୍|ସମୟ|ବାଜିଲା|କେତେ ଟା|ଆଜି କେତେ ତାରିଖ|କେତେ ବାଜିଲା|സമയം|എത്ര മണി|എത്രയായി|ഇന്ന് ഏത്|എന്ന നേരം|என்ன நேரம்|సమయం|কটা বাজে|সময় কত|किती वाजले/i;
 
-const SCAM_CONTEXT_REGEX =
-  /\b(scam|fraud|fake|phishing|lottery|digital arrest|police|cbi|ncb|customs|otp|kyc|pin|anydesk|teamviewer|link|sms|message check|check message|check this message|check sms|ye message|ehi message|ee message|asli|nakli|thagi|thaka|mosam|yemaathu|protharona|fasavnuk)\b|धोखा|फ्रॉड|ठगी|नकली|असली|ଓଟିପି|ଠକେଇ|ଜାଲି|ଏହି ମେସେଜ୍|ମୋସମ|തട്ടിപ്പ്|വ്യാജ|ഈ മെസ്സേജ്|മെസ്സേജ് നോക്കൂ|പരിശോധിക്കൂ|மோசடி|ஏமாற்று|మోసం|জালিয়াতি|প্রতারণা|फसवणूक/i;
+const SCAM_CONTEXT_REGEX = SCAM_SHIELD_QUERY_REGEX;
 
-const SOS_PHRASE_REGEX =
-  /help me|i fell|fell down|feeling dizzy|dizzy|chakkar|chest pain|seene mein dard|tabiyat kharab|emergency|\bsos\b|bachao|madad|call ambulance|gir gaya|gir gayi|udambu sari illa|thalai suthuthu|vizhundhuten|thala karangunnu|veenu|vayya|vayyathe|thala tirugutondi|kalla tiruguthondi|padipoyanu|matha ghurche|matha ghurchhe|pore gechi|bhalo lagteche na|mote bhala laguni|bhal nai|bhal nai lagbar|munda bulauchi|padigali|chakkar yete|madat kara|गिर गया|गिर गई|चक्कर|मदद|बचाओ|सीने में दर्द|ମୋତେ ଭଲ ଲାଗୁନି|ଭଲ ନାଇଁ|ମୁଣ୍ଡ ବୁଲାଉଛି|ପଡ଼ିଗଲି|ସାହାଯ୍ୟ|തല കറങ്ങുന്നു|ഞാൻ വീണു|സഹായിക്കൂ|വയ്യ|தலை சுற்றுகிறது|விழுந்தேன்|உதவி|సహాయం|పড়ে গেছি|সাহায্য|पडलो|मदत करा/i;
+const SOS_PHRASE_REGEX = SOS_HEALTH_REGEX;
 
 export function resolveMedicineKeyServer(
   text: string
@@ -398,20 +409,20 @@ function getLocalizedGeneralFallback(transcript: string, language: string): stri
   }
   switch (language) {
     case 'ml-IN':
-      return 'ഞാൻ കേട്ടു, നിങ്ങൾക്ക് എന്ത് സഹായമാണ് വേണ്ടതെന്ന് പറയൂ.';
+      return 'നിങ്ങൾ പറയുന്നത് കേൾക്കുമ്പോൾ സന്തോഷം തോന്നുന്നു. എന്തെങ്കിലും സഹായമോ സംസാരിക്കാനോ ഉണ്ടെങ്കിൽ എന്നോട് പറയൂ.';
     case 'or-IN':
-      return 'ମୁଁ ଶୁଣୁଛି, ଆପଣ କଣ ଜାଣିବାକୁ ଚାହୁଁଛନ୍ତି କୁହନ୍ତୁ।';
+      return 'ଆପଣଙ୍କ କଥା ଶୁଣି ଭଲ ଲାଗିଲା। ମୁଁ ଏଠାରେ ଆପଣଙ୍କ ପାଖରେ ଅଛି, ଆରାମରେ କୁହନ୍ତୁ।';
     case 'ta-IN':
-      return 'நான் கேட்கிறேன், உங்களுக்கு என்ன உதவி வேண்டும் சொல்லுங்கள்.';
+      return 'நீங்கள் பேசுவதைக் கேட்க மகிழ்ச்சியாக உள்ளது. என்ன விஷயம் என்றாலும் தயங்காமல் சொல்லுங்கள்.';
     case 'te-IN':
-      return 'నేను వింటున్నాను, మీకు ఏం సహాయం కావాలో చెప్పండి.';
+      return 'మీరు చెప్పేది వింటుంటే సంతోషంగా ఉంది. ఏ విషయం అయినా నాతో హాయిగా మాట్లాడండి.';
     case 'bn-IN':
-      return 'আমি শুনছি, আপনার কী সাহায্য দরকার বলুন।';
+      return 'আপনার কথা শুনে ভালো লাগল। আমি এখানে আছি, মন খুলে বলুন।';
     case 'mr-IN':
-      return 'मी ऐकत आहे, तुम्हाला काय माहिती हवी आहे ते सांगा.';
+      return 'तुमचे बोलणे ऐकून बरे वाटले. मी इथेच आहे, मोकळेपणाने बोला.';
     case 'hi-IN':
     default:
-      return 'मैं सुन रही हूँ, बताइए मैं आपकी क्या मदद कर सकती हूँ?';
+      return 'आपकी बात सुनकर अच्छा लगा। मैं यहीं हूँ, आप आराम से मुझसे बात कर सकते हैं।';
   }
 }
 
@@ -426,12 +437,12 @@ function detectIndirectMemoryCandidate(
     );
 
   const hintRules: Array<{ key: string; pattern: RegExp }> = [
-    { key: 'glasses', pattern: /specs|glasses|spectacles|chashma|chasma|kannadi|kalladdalu|kallajodu|thing.*read|use to read|choshma|ଚଷମା|കണ്ണട|चश्मा/i },
-    { key: 'keys', pattern: /\bkeys?\b|chabi|chaabi|saavi|thakkol|thaakkol|taalam|killi|door.*open|open.*door|ଚାବି|ଛାବି|താക്കോൽ|चाबी|சாவி|చావి|চাবি|किल्ली/i },
-    { key: 'wallet', pattern: /wallet|purse|batua|batwa|money pouch|paisa.*bag|cash|ମନିବ୍ୟାଗ|പേഴ്സ്|बटुआ/i },
-    { key: 'remote', pattern: /\bremote\b|tv controller|ରିମୋଟ୍|റിമോട്ട്|रिमोट/i },
-    { key: 'phone', pattern: /\bphone\b|\bcharger\b|mobile|ଫୋନ୍|ഫോൺ|फ़ोन/i },
-    { key: 'documents', pattern: /passbook|aadhaar|aadhar|documents|bank book|papers|ଆଧାର|പാസ്ബുക്ക്|आधार|पासबुक/i }
+    { key: 'glasses', pattern: /specs|glasses|spectacles|chashma|chasma|kannadi|kalladdalu|kallajodu|thing.*read|use to read|choshma|ଚଷମା|കണ്ണട|கண்ணாடி|కళ్ళద్దాలు|चश्मा|चष्मा|চশমা/i },
+    { key: 'keys', pattern: /\bkeys?\b|chabi|chaabi|saavi|thakkol|thaakkol|taalam|killi|door.*open|open.*door|ଚାବି|ଛାବି|താക്കോൽ|चाबी|சாவி|చావి|తాళం|চাবি|किल्ली/i },
+    { key: 'wallet', pattern: /wallet|purse|batua|batwa|money pouch|paisa.*bag|cash|ମନିବ୍ୟାଗ|ପର୍ସ|పర్సు|పర్స్|പേഴ്സ്|बटुआ|पर्स|पाकीट|মানিব্যাগ/i },
+    { key: 'remote', pattern: /\bremote\b|tv controller|ରିମୋଟ୍|రిమోట్|रिमोट|റിമോട്ട്|ரிமோட்|রিমোট/i },
+    { key: 'phone', pattern: /\bphone\b|\bcharger\b|mobile|ଫୋନ୍|ଚାର୍ଜର|ഫോൺ|फోన్|ఛార్జర్|फ़ोन|चार्जर/i },
+    { key: 'documents', pattern: /passbook|aadhaar|aadhar|documents|bank book|papers|ଆଧାର|ପାସବୁକ୍|పాస్బుక్|പാസ്ബുക്ക്|आधार|पासबुक/i }
   ];
 
   for (const rule of hintRules) {
@@ -464,7 +475,8 @@ export function rescueAndValidateIntent(
     todayMedicines?: Array<{ medicineKey?: string; displayName?: string; takenAtLabel?: string }>;
   },
   language: string,
-  fallbackTranscript = ''
+  fallbackTranscript = '',
+  pendingAction?: string | null
 ): any {
   const transcriptText = (
     (typeof parsed?.transcript === 'string' && parsed.transcript.trim()) ||
@@ -527,6 +539,175 @@ export function rescueAndValidateIntent(
     }
   }
 
+  // Rescue 0: Anti-Hallucination Generic Deflection Override
+  //   If Gemini returns a generic "What do you want to know?" reply AND the transcript
+  //   contains actionable keywords, force the correct intent deterministically.
+  const hasCodeMixMedWord = MEDICINE_CODE_MIX_REGEX.test(transcriptText);
+  const hasMedWord = hasMedicineWord || hasCodeMixMedWord;
+  const isGenericDeflection =
+    (reply.trim().length < 85 && GENERIC_DEFLECTION_REGEX.test(reply)) ||
+    (reply.trim().length < 15 && (intent === 'unknown' || intent === 'general_answer'));
+  if (isGenericDeflection && transcriptText.trim().length > 2) {
+    // Bedtime + medicine → all_medicines schedule
+    if (BEDTIME_QUERY_REGEX.test(lower) && hasMedWord) {
+      return {
+        ...parsed,
+        transcript: transcriptText,
+        intent: 'check_medicine',
+        slots: { ...slots, medicineKey: 'all_medicines', askingSchedule: true, queryMode: 'bedtime' },
+        confidence: 0.97,
+        rescueApplied: 'anti_hallucination_bedtime'
+      };
+    }
+    // All-medicines question → all_medicines overview
+    if (ALL_MEDICINES_QUERY_REGEX.test(lower) && hasMedWord) {
+      return {
+        ...parsed,
+        transcript: transcriptText,
+        intent: 'check_medicine',
+        slots: { ...slots, medicineKey: 'all_medicines', askingSchedule: true, queryMode: 'all_today' },
+        confidence: 0.95,
+        rescueApplied: 'anti_hallucination_all_medicines'
+      };
+    }
+    // Any medicine word → check_medicine
+    if (hasMedWord) {
+      const resolvedMed = resolveMedicineKeyServer(transcriptText);
+      return {
+        ...parsed,
+        transcript: transcriptText,
+        intent: 'check_medicine',
+        slots: { ...slots, medicineKey: resolvedMed },
+        confidence: 0.9,
+        rescueApplied: 'anti_hallucination_medicine'
+      };
+    }
+    // Water word → check_water or log_water
+    if (hasWaterWord) {
+      const isCheckWater = WATER_CHECK_CUE_REGEX.test(lower);
+      return {
+        ...parsed,
+        transcript: transcriptText,
+        intent: isCheckWater ? 'check_water' : 'log_water',
+        slots: {},
+        confidence: 0.9,
+        rescueApplied: 'anti_hallucination_water'
+      };
+    }
+    // Daily recap query
+    if (DAILY_RECAP_QUERY_REGEX.test(lower)) {
+      return {
+        ...parsed,
+        transcript: transcriptText,
+        intent: 'daily_recap',
+        slots: {},
+        confidence: 0.92,
+        rescueApplied: 'anti_hallucination_daily_recap'
+      };
+    }
+    // Scam Shield query
+    if (SCAM_SHIELD_QUERY_REGEX.test(lower)) {
+      return {
+        ...parsed,
+        transcript: transcriptText,
+        intent: 'check_scam',
+        slots: { ...slots },
+        confidence: 0.91,
+        rescueApplied: 'anti_hallucination_scam'
+      };
+    }
+    // Memory recall candidate
+    const memHint = detectIndirectMemoryCandidate(transcriptText, savedMemories);
+    if (memHint) {
+      return {
+        ...parsed,
+        transcript: transcriptText,
+        intent: 'find_memory',
+        slots: {
+          ...slots,
+          itemKey: memHint.itemKey,
+          ...(memHint.matchedMemoryId ? { matchedMemoryId: memHint.matchedMemoryId } : {})
+        },
+        confidence: 0.9,
+        rescueApplied: 'anti_hallucination_memory'
+      };
+    }
+  }
+
+  // Rescue 1D: Bedtime Multi-Medicine Schedule
+  //   "I am going to sleep, what medicines should I take?" in all 7 languages
+  if (BEDTIME_QUERY_REGEX.test(lower) && hasMedWord && intent !== 'yes' && intent !== 'no') {
+    return {
+      ...parsed,
+      transcript: transcriptText,
+      intent: 'check_medicine',
+      slots: { ...slots, medicineKey: 'all_medicines', askingSchedule: true, queryMode: 'bedtime' },
+      confidence: 0.97,
+      rescueApplied: intent === 'check_medicine' && slots.medicineKey === 'all_medicines' ? undefined : 'bedtime_all_medicines'
+    };
+  }
+
+  // Rescue 1E: All-Today Medicine Schedule
+  //   "What all medicines should I take?" / "Which medicines do I need?"
+  if (ALL_MEDICINES_QUERY_REGEX.test(lower) && hasMedWord && intent !== 'yes' && intent !== 'no') {
+    return {
+      ...parsed,
+      transcript: transcriptText,
+      intent: 'check_medicine',
+      slots: { ...slots, medicineKey: 'all_medicines', askingSchedule: true, queryMode: 'all_today' },
+      confidence: 0.95,
+      rescueApplied: intent === 'check_medicine' && slots.medicineKey === 'all_medicines' ? undefined : 'all_medicines_schedule'
+    };
+  }
+
+  // Strip any hallucinated YouTube IDs or URLs if an LLM ever emitted them
+  if (slots.musicAction && typeof slots.musicAction === 'object') {
+    const { videoId: _v, youtubeId: _y, url: _u, ...cleanMusic } = slots.musicAction;
+    slots = { ...slots, musicAction: cleanMusic };
+  }
+  delete slots.videoId;
+  delete slots.youtubeId;
+  delete slots.url;
+
+  // Rescue 1F: Clarification-First 4-Language Music & Bhajan Dialogue (Rules A, B, C)
+  const isMusicContext =
+    intent === 'play_music' ||
+    pendingAction === 'awaiting_music_choice' ||
+    MUSIC_GENERIC_REQUEST_REGEX.test(transcriptText) ||
+    MUSIC_ANYTHING_CHOICE_REGEX.test(transcriptText);
+  if (isMusicContext && intent !== 'yes' && intent !== 'no' && !hasMedicineWord && !hasWaterWord) {
+    const musicDecision = resolveMusicTurn(transcriptText, language, pendingAction);
+    if (musicDecision) {
+      if (musicDecision.mode === 'clarify') {
+        return {
+          ...parsed,
+          transcript: transcriptText,
+          intent: 'general_answer',
+          slots: { ...slots, awaitingMusicChoice: true },
+          confidence: 0.95,
+          reply: musicDecision.reply,
+          rescueApplied: intent === 'play_music' ? 'music_clarify_first' : 'music_clarify'
+        };
+      }
+      if (musicDecision.mode === 'play' && musicDecision.musicAction) {
+        return {
+          ...parsed,
+          transcript: transcriptText,
+          intent: 'play_music',
+          slots: {
+            ...slots,
+            awaitingMusicChoice: false,
+            query: musicDecision.musicAction.searchQuery,
+            musicAction: musicDecision.musicAction
+          },
+          confidence: 0.96,
+          reply: musicDecision.reply,
+          rescueApplied: intent === 'play_music' && slots.musicAction ? undefined : 'music_resolved'
+        };
+      }
+    }
+  }
+
   // Rescue 2: Medicine Time/Status/Schedule vs Log (never let explain_document hijack Rx timing queries)
   if ((hasMedicineWord || isScheduleQuestion) && !isExplainDocumentCue && intent !== 'yes' && intent !== 'no') {
     const resolvedSpecificMed = resolveMedicineKeyServer(transcriptText);
@@ -576,8 +757,28 @@ export function rescueAndValidateIntent(
     }
   }
 
-  const isDailyRecapQuery =
-    /what did i tell you today|today summary|today's summary|daily recap|aaj kya kya|aaj ka hisaab/i.test(lower);
+  // Rescue 1C: Theme Switching (Dark / Light mode)
+  const isDarkThemeCue =
+    /\b(dark|night)\s*(mode|theme|screen)\b|(switch|turn|put|set|change|enable).{0,18}\b(dark|night)\b|डार्क\s*मोड|नाइट\s*मोड|ଡାର୍କ\s*ମୋଡ୍|ରାତି\s*ମୋଡ୍|ഡാർക്ക്\s*മോഡ്|രാത്രി\s*മോഡ്|ടാർക്ക്|டார்க்\s*மோட்|డార్క్\s*మోడ్|ডার্ক\s*মোড|डार्क\s*थीम/i.test(
+      lower
+    );
+  const isLightThemeCue =
+    /\b(light|day|bright)\s*(mode|theme|screen)\b|(switch|turn|put|set|change|enable).{0,18}\b(light|day)\b|लाइट\s*मोड|डे\s*मोड|ଲାଇଟ୍\s*ମୋଡ୍|ଦିନ\s*ମୋଡ୍|ലൈറ്റ്\s*മോഡ്|ഡേ\s*മോഡ്|லைட்\s*மோட்|లైట్\s*మోడ్|লাইট\s*মোড|लाईट\s*मोड/i.test(
+      lower
+    );
+  if (isDarkThemeCue || isLightThemeCue) {
+    const targetTheme = isDarkThemeCue ? 'dark' : 'light';
+    return {
+      ...parsed,
+      transcript: transcriptText,
+      intent: 'switch_theme',
+      slots: { ...slots, targetTheme },
+      confidence: Math.max(confidence, 0.95),
+      rescueApplied: intent === 'switch_theme' ? undefined : `theme_${targetTheme}`
+    };
+  }
+
+  const isDailyRecapQuery = DAILY_RECAP_QUERY_REGEX.test(lower);
 
   // Rescue 4: Live Time / Date Query (strictly when NO medicine word or schedule question present)
   if (!hasMedicineWord && !isScheduleQuestion && !isDailyRecapQuery && TIME_DATE_QUESTION_REGEX.test(lower)) {
@@ -638,12 +839,13 @@ export function rescueAndValidateIntent(
         rescueApplied: 'anti_bleed_scam_to_memory'
       };
     }
+    const replyHasScam = SCAM_CONTEXT_REGEX.test(reply);
     return {
       ...parsed,
       transcript: transcriptText,
       intent: 'general_answer',
       slots: {},
-      reply: getLocalizedGeneralFallback(transcriptText, language),
+      reply: !replyHasScam && reply.trim() ? reply : getLocalizedGeneralFallback(transcriptText, language),
       rescueApplied: 'anti_bleed_scam'
     };
   }

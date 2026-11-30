@@ -59,18 +59,18 @@ export const SYNONYM_MAP: Record<string, string[]> = {
   ],
   wallet: [
     'wallet', 'purse', 'batua', 'batwa', 'paisa', 'money', 'cash',
-    'बटुआ', 'பணப்பை', 'పర్సు', 'মানিব্যাগ', 'पाकीट', 'ମନିବ୍ୟାଗ', 'പേഴ്സ്', 'പണം', 'ബാഗ്'
+    'बटुआ', 'पर्स', 'பணப்பை', 'పర్సు', 'పర్స్', 'মানিব্যাগ', 'पाकीट', 'ମନିବ୍ୟାଗ', 'ପର୍ସ', 'പേഴ്സ്', 'പണം', 'ബാഗ്'
   ],
   phone: [
     'phone', 'mobile', 'charger', 'smartphone',
-    'फ़ोन', 'मोबाइल', 'போன்', 'ఫోన్', 'ফোন', 'फोन', 'ଫୋନ୍', 'ഫോൺ', 'മൊബൈൽ'
+    'फ़ोन', 'मोबाइल', 'चार्जर', 'போன்', 'ఫోన్', 'ఛార్జర్', 'ফোন', 'फोन', 'ଫୋନ୍', 'ଚାର୍ଜର', 'ഫോൺ', 'മൊബൈൽ'
   ],
   remote: [
     'remote', 'tv remote', 'रिमोट', 'ரிமோட்', 'రిమోట్', 'রিমোট', 'ରିମୋଟ୍', 'റിമോട്ട്'
   ],
   documents: [
     'documents', 'passbook', 'aadhaar', 'aadhar', 'card', 'paper', 'papers', 'diary', 'bank book',
-    'आधार', 'पासबुक', 'कागज़', 'ஆதார்', 'పుస్తకం', 'পাসবই', 'कागदपत्रे', 'ଆଧାର', 'രേഖകൾ', 'ആധാർ', 'പാസ്ബുക്ക്'
+    'आधार', 'पासबुक', 'कागज़', 'ஆதார்', 'పాస్బుక్', 'పుస్తకం', 'পাসবই', 'कागदपत्रे', 'ଆଧାର', 'ପାସବୁକ୍', 'രേഖകൾ', 'ആധാർ', 'പാസ്ബുക്ക്'
   ]
 };
 
@@ -80,49 +80,64 @@ export const MEDICINE_DISPLAY_NAMES: Record<LanguageCode, Record<MedicineKey, st
     sugar_tablet: 'शुगर की दवाई',
     thyroid_tablet: 'थायराइड की दवाई',
     heart_tablet: 'दिल की दवाई',
-    general_medicine: 'दवाई'
+    general_medicine: 'दवाई',
+    all_medicines: 'सभी दवाइयाँ'
   },
   'or-IN': {
     bp_tablet: 'ବିପି ବଟିକା',
     sugar_tablet: 'ସୁଗାର ଔଷଧ',
     thyroid_tablet: 'ଥାଇରଏଡ୍ ବଟିକା',
     heart_tablet: 'ହାର୍ଟ ଔଷଧ',
-    general_medicine: 'ଔଷଧ'
+    general_medicine: 'ଔଷଧ',
+    all_medicines: 'ସବୁ ଔଷଧ'
   },
   'ml-IN': {
     bp_tablet: 'ബി.പി ഗുളിക',
     sugar_tablet: 'ഷുഗർ ഗുളിക',
     thyroid_tablet: 'തൈറോയ്ഡ് ഗുളിക',
     heart_tablet: 'ഹൃദയ ഗുളിക',
-    general_medicine: 'മരുന്ന്'
+    general_medicine: 'മരുന്ന്',
+    all_medicines: 'എല്ലാ മരുന്നുകളും'
   },
   'ta-IN': {
     bp_tablet: 'பிபி மாத்திரை',
     sugar_tablet: 'சர்க்கரை மாத்திரை',
     thyroid_tablet: 'தைராய்டு மாத்திரை',
     heart_tablet: 'இதய மாத்திரை',
-    general_medicine: 'மருந்து'
+    general_medicine: 'மருந்து',
+    all_medicines: 'எல்லா மருந்துகளும்'
   },
   'te-IN': {
     bp_tablet: 'బీపీ మందు',
     sugar_tablet: 'షుగర్ మందు',
     thyroid_tablet: 'థైరాయిడ్ మందు',
     heart_tablet: 'గుండె మందు',
-    general_medicine: 'మందు'
+    general_medicine: 'మందు',
+    all_medicines: 'అన్ని మందులు'
   },
   'bn-IN': {
     bp_tablet: 'বিপি ওষুধ',
     sugar_tablet: 'সুগারের ওষুধ',
     thyroid_tablet: 'থাইরয়েড ওষুধ',
     heart_tablet: 'হার্টের ওষুধ',
-    general_medicine: 'ওষুধ'
+    general_medicine: 'ওষুধ',
+    all_medicines: 'সব ওষুধ'
   },
   'mr-IN': {
     bp_tablet: 'बीपीची गोळी',
     sugar_tablet: 'शुगरची गोळी',
     thyroid_tablet: 'थायरॉईड गोळी',
     heart_tablet: 'हृदयाची गोळी',
-    general_medicine: 'औषध'
+    general_medicine: 'औषध',
+    all_medicines: 'सर्व औषधे'
+  },
+  'en-IN': {
+    bp_tablet: 'BP Tablet',
+    sugar_tablet: 'Sugar Tablet',
+    thyroid_tablet: 'Thyroid Tablet',
+    heart_tablet: 'Heart Tablet',
+    general_medicine: 'Medicine',
+    all_medicines: 'All Medicines'
   }
 };
 

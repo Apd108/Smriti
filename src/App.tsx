@@ -17,8 +17,10 @@ import {
   MedicineDoseLog,
   MedicineKey,
   MemoryItem,
+  PrescriptionRule,
   SmritiPrefs,
-  SpeechRatePref
+  SpeechRatePref,
+  ThemeMode
 } from './types';
 import { LANGUAGES, LanguageConfig } from './data/languages';
 import {
@@ -70,7 +72,11 @@ import {
 } from './lib/memoryDb';
 import {
   computeNextDose,
+  DEFAULT_DEMO_PRESCRIPTIONS,
+  evaluateFullPrescriptionSchedule,
   formatScheduleSpeech,
+  formatSlotClock,
+  FullPrescriptionScheduleEvaluation,
   getDoctorRxHeaderLabel,
   NextDoseComputation
 } from './lib/prescriptionSchedule';
@@ -81,25 +87,64 @@ import {
   explainDocument,
   transcribeAndClassify
 } from './lib/api';
+import { classifyOffline } from './lib/offlineNlp';
 import { playAlertChime, playSuccessChime, playWaterChime } from './lib/earcons';
 import { SampleDocumentArtwork } from './components/SampleDocumentArtwork';
 import { CaregiverDrawers } from './components/CaregiverDrawers';
+import { BhajanMusicPlayer } from './components/BhajanMusicPlayer';
+import { AuthSession, OnboardingFlow } from './components/OnboardingFlow';
+import {
+  formatClientMusicConfirm,
+  getClientClassicMusicAction,
+  toMusicLanguageCode
+} from './lib/musicIntent';
 
 const LANGUAGE_STORAGE_KEY = 'smriti_language';
+const SELECTED_LANG_KEY = 'tarang_selected_lang';
+const AUTH_SESSION_KEY = 'tarang_auth_session';
 const PREFS_STORAGE_KEY = 'smriti_prefs';
+const THEME_STORAGE_KEY = 'smriti_theme';
+
+function loadAuthSession(): AuthSession | null {
+  try {
+    const raw = localStorage.getItem(AUTH_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.phone === 'string') return parsed as AuthSession;
+  } catch {
+    // Ignore storage error
+  }
+  return null;
+}
+
+function loadSavedSelectedLang(): LanguageCode | null {
+  try {
+    const primary = localStorage.getItem(SELECTED_LANG_KEY) as LanguageCode | null;
+    if (primary && LANGUAGES[primary]) return primary;
+    const legacy = localStorage.getItem(LANGUAGE_STORAGE_KEY) as LanguageCode | null;
+    if (legacy && LANGUAGES[legacy]) return legacy;
+  } catch {
+    // Ignore storage error
+  }
+  return null;
+}
+
+function loadSavedTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // Ignore storage error
+  }
+  return 'light';
+}
 
 function getBhajanForLanguage(lang: LanguageCode): Bhajan {
-  switch (lang) {
-    case 'or-IN':
-      return CURATED_BHAJANS[3];
-    case 'ml-IN':
-      return CURATED_BHAJANS[4];
-    case 'ta-IN':
-    case 'te-IN':
-      return CURATED_BHAJANS[2];
-    default:
-      return CURATED_BHAJANS[0];
-  }
+  const short = toMusicLanguageCode(lang);
+  return (
+    CURATED_BHAJANS.find((b) => b.language === short) ||
+    CURATED_BHAJANS[0]
+  );
 }
 
 function loadSavedPrefs(): SmritiPrefs {
@@ -200,11 +245,180 @@ function formatTime(ts: number, language: LanguageCode): string {
   });
 }
 
+function cleanBadgeText(raw: string): string {
+  return raw.replace(/^[\u{1F300}-\u{1FAFF}\u2600-\u27BF✓✕]\s*/u, '').trim();
+}
+
+const SvgCheck: React.FC<{ size?: number }> = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <polyline points="20 6 9 17 4 12" />
+  </svg>
+);
+
+const SvgClose: React.FC<{ size?: number }> = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <line x1="18" y1="6" x2="6" y2="18" />
+    <line x1="6" y1="6" x2="18" y2="18" />
+  </svg>
+);
+
+const SvgSpeaker: React.FC<{ size?: number }> = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+    <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+    <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+  </svg>
+);
+
+const SvgPill: React.FC<{ size?: number }> = ({ size = 17 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z" />
+    <path d="m8.5 8.5 7 7" />
+  </svg>
+);
+
+const SvgWater: React.FC<{ size?: number }> = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+  </svg>
+);
+
+const SvgClock: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="10" />
+    <polyline points="12 6 12 12 16 14" />
+  </svg>
+);
+
+const SvgAlert: React.FC<{ size?: number }> = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+    <line x1="12" y1="9" x2="12" y2="13" />
+    <line x1="12" y1="17" x2="12.01" y2="17" />
+  </svg>
+);
+
+const SvgPhone: React.FC<{ size?: number }> = ({ size = 20 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />
+  </svg>
+);
+
+const SvgShield: React.FC<{ size?: number }> = ({ size = 20 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+  </svg>
+);
+
+const SvgDoc: React.FC<{ size?: number }> = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <polyline points="14 2 14 8 20 8" />
+    <line x1="8" y1="13" x2="16" y2="13" />
+    <line x1="8" y1="17" x2="13" y2="17" />
+  </svg>
+);
+
+const SvgKey: React.FC<{ size?: number }> = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="7.5" cy="15.5" r="5.5" />
+    <path d="m21 2-9.6 9.6" />
+    <path d="m15.5 7.5 3 3L22 7l-3-3" />
+  </svg>
+);
+
+const SvgHeart: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+  </svg>
+);
+
+const SvgSun: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="4" />
+    <path d="M12 2v2" />
+    <path d="M12 20v2" />
+    <path d="m4.93 4.93 1.41 1.41" />
+    <path d="m17.66 17.66 1.41 1.41" />
+    <path d="M2 12h2" />
+    <path d="M20 12h2" />
+    <path d="m6.34 17.66-1.41 1.41" />
+    <path d="m19.07 4.93-1.41 1.41" />
+  </svg>
+);
+
+const SvgMoon: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+  </svg>
+);
+
+const SvgBulb: React.FC<{ size?: number }> = ({ size = 15 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" />
+    <path d="M9 18h6" />
+    <path d="M10 22h4" />
+  </svg>
+);
+
+const SvgChevronRight: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="m9 18 6-6-6-6" />
+  </svg>
+);
+
 export const App: React.FC = () => {
   const initialPrefs = loadSavedPrefs();
 
-  const [language, setLanguage] = useState<LanguageCode>('hi-IN');
+  const [theme, setTheme] = useState<ThemeMode>(() => loadSavedTheme());
+  const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession());
+  const [hasConfirmedLang, setHasConfirmedLang] = useState<boolean>(() =>
+    Boolean(loadSavedSelectedLang())
+  );
+  const [onboardingJustFinished, setOnboardingJustFinished] = useState<boolean>(false);
+  const [language, setLanguage] = useState<LanguageCode>(
+    () => loadSavedSelectedLang() || 'hi-IN'
+  );
   const [showLanguageOverlay, setShowLanguageOverlay] = useState<boolean>(false);
+  const [showLanguageMenu, setShowLanguageMenu] = useState<boolean>(false);
+  const [showHintsDrawer, setShowHintsDrawer] = useState<boolean>(false);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', theme);
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', theme === 'dark' ? '#161412' : '#F9F5EC');
+      }
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage error
+    }
+    setDebugInfo((prev) => ({ ...prev, theme }));
+  }, [theme]);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowTick(Date.now()), 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const [speechRate, setSpeechRate] = useState<SpeechRatePref>(initialPrefs.speechRate);
   const [largeText, setLargeText] = useState<boolean>(initialPrefs.largeText);
@@ -262,11 +476,19 @@ export const App: React.FC = () => {
     dose: MedicineDoseLog | null;
     scheduleInfo?: NextDoseComputation | null;
     askingSchedule?: boolean;
+    fullSchedule?: FullPrescriptionScheduleEvaluation | null;
   } | null>(null);
 
   const [priyaReminder, setPriyaReminder] = useState<{
     preset: CaregiverReminderPreset;
     text: string;
+  } | null>(null);
+
+  const [proactiveCheckIn, setProactiveCheckIn] = useState<{
+    kind: 'medicine' | 'hydration_hello' | 'custom';
+    eyebrow: string;
+    promptText: string;
+    spokenText: string;
   } | null>(null);
 
   // Feature 2: Document Explainer
@@ -286,6 +508,7 @@ export const App: React.FC = () => {
     memories: MemoryItem[];
     medLogs: MedicineDoseLog[];
     hydration: HydrationSummary;
+    spokenText: string;
   } | null>(null);
 
   // Feature 5: Calm Hydration Reminder ("Drink Water")
@@ -312,6 +535,7 @@ export const App: React.FC = () => {
 
   // Hands-Free Existing Action States
   const [activeMusic, setActiveMusic] = useState<Bhajan | null>(null);
+  const [pendingMusicChoice, setPendingMusicChoice] = useState<boolean>(false);
   const [pendingCallContact, setPendingCallContact] = useState<Contact | null>(null);
   const [activeCallContact, setActiveCallContact] = useState<Contact | null>(null);
   const [readingMessage, setReadingMessage] = useState<InboxMessage | null>(null);
@@ -347,6 +571,7 @@ export const App: React.FC = () => {
   const [hasUrgentUnread, setHasUrgentUnread] = useState<boolean>(false);
   const [memoriesCount, setMemoriesCount] = useState<number>(0);
   const [todayMedLogs, setTodayMedLogs] = useState<MedicineDoseLog[]>([]);
+  const [activePrescriptions, setActivePrescriptions] = useState<PrescriptionRule[]>([]);
   const [demoLoaded, setDemoLoaded] = useState<boolean>(false);
   const [demoNotice, setDemoNotice] = useState<string | null>(null);
 
@@ -371,6 +596,7 @@ export const App: React.FC = () => {
     ttsLatencyMs: 0,
     speechRate: initialPrefs.speechRate,
     largeText: initialPrefs.largeText,
+    theme: loadSavedTheme(),
     medLogsCount: 0,
     keyConfigured: false,
     geminiConfigured: false,
@@ -398,7 +624,7 @@ export const App: React.FC = () => {
       const next: ConversationTurn[] = [...prev];
       if (cleanUser) next.push({ role: 'user', text: cleanUser });
       if (cleanAssistant) next.push({ role: 'assistant', text: cleanAssistant });
-      const trimmed = next.slice(-4);
+      const trimmed = next.slice(-12);
       recentHistoryRef.current = trimmed;
       return trimmed;
     });
@@ -457,10 +683,11 @@ export const App: React.FC = () => {
 
   const refreshCounts = useCallback(async () => {
     try {
-      const [items, medLogs, hydrationSummary] = await Promise.all([
+      const [items, medLogs, hydrationSummary, rxRules] = await Promise.all([
         getAllMemories(),
         getTodayMedicineLogs(),
-        getTodayHydration()
+        getTodayHydration(),
+        getAllPrescriptionRules()
       ]);
       memoriesRef.current = items;
       medicineLogsRef.current = medLogs;
@@ -468,12 +695,14 @@ export const App: React.FC = () => {
       setMemoriesCount(items.length);
       setTodayMedLogs(medLogs);
       setTodayHydration(hydrationSummary);
+      setActivePrescriptions(rxRules);
       setDebugInfo((prev) => ({ ...prev, medLogsCount: medLogs.length }));
     } catch {
       memoriesRef.current = [];
       medicineLogsRef.current = [];
       setMemoriesCount(0);
       setTodayMedLogs([]);
+      setActivePrescriptions([]);
     }
   }, []);
 
@@ -510,6 +739,7 @@ export const App: React.FC = () => {
     setDoubleDoseWarning(null);
     setCheckMedicineResult(null);
     setPriyaReminder(null);
+    setProactiveCheckIn(null);
     setActiveDocument(null);
     setDailyRecapData(null);
     setWaterReminderCard(null);
@@ -520,6 +750,7 @@ export const App: React.FC = () => {
     setReadingMessage(null);
     setPendingReadAgain(false);
     setShowQuickActions(false);
+    setShowHintsDrawer(false);
   }, []);
 
   useEffect(() => {
@@ -646,14 +877,14 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const savedLang = localStorage.getItem(LANGUAGE_STORAGE_KEY) as LanguageCode | null;
+    const savedLang = loadSavedSelectedLang();
     if (savedLang && LANGUAGES[savedLang]) {
       setLanguage(savedLang);
       setShowLanguageOverlay(false);
       setAssistantText(LANGUAGES[savedLang].greeting);
     } else {
-      setShowLanguageOverlay(true);
-      setAssistantText('Choose your language to start Smriti.');
+      setShowLanguageOverlay(false);
+      setAssistantText(LANGUAGES['hi-IN'].greeting);
     }
 
     let retryTimer: any = null;
@@ -886,14 +1117,60 @@ export const App: React.FC = () => {
   const handleCheckMedicineTrigger = async (
     medicineKey: MedicineKey,
     displayNameInput?: string,
-    askingSchedule = false
+    askingSchedule = false,
+    queryMode?: 'bedtime' | 'all_today' | 'next_dose'
   ) => {
     clearPromptTimers();
     clearActiveCards();
 
     const now = new Date();
     const todayLogs = await getTodayMedicineLogs();
-    let effectiveMedKey = medicineKey;
+
+    if (medicineKey === 'all_medicines') {
+      const savedRules = await getAllPrescriptionRules();
+      const rulesToEvaluate = savedRules.length > 0 ? savedRules : DEFAULT_DEMO_PRESCRIPTIONS;
+      const evalMode: 'bedtime' | 'all_today' =
+        queryMode === 'all_today' ? 'all_today' : 'bedtime';
+      const fullSchedule = evaluateFullPrescriptionSchedule(
+        rulesToEvaluate,
+        todayLogs,
+        evalMode,
+        now,
+        language
+      );
+
+      const headerTitle =
+        evalMode === 'bedtime'
+          ? language === 'or-IN'
+            ? 'ଆଜି ରାତିର ଔଷଧ ତାଲିକା'
+            : language === 'te-IN'
+            ? 'ఈ రాత్రి మందుల వివరాలు'
+            : language === 'ml-IN'
+            ? 'ഇന്ന് രാത്രിയിലെ മരുന്നുകൾ'
+            : language === 'ta-IN'
+            ? 'இன்றிரவு மருந்து அட்டவணை'
+            : language === 'bn-IN'
+            ? 'আজ রাতের ওষুধের তালিকা'
+            : language === 'mr-IN'
+            ? 'आज रात्रीच्या औषधांची यादी'
+            : 'आज रात की दवाई की सूची'
+          : getDoctorRxHeaderLabel(language);
+
+      setCheckMedicineResult({
+        medicineKey: 'all_medicines',
+        displayName: headerTitle,
+        dose: null,
+        scheduleInfo: null,
+        askingSchedule: true,
+        fullSchedule
+      });
+      setConsecutiveFailures(0);
+      setAssistantText(fullSchedule.spokenText);
+      speakAssistant(fullSchedule.spokenText);
+      return;
+    }
+
+    let effectiveMedKey: Exclude<MedicineKey, 'all_medicines'> = medicineKey;
     let rule = await getPrescriptionRule(effectiveMedKey);
 
     // If user asked generically ("when is my next tablet?"), pick the most urgent/next scheduled Rx rule
@@ -910,7 +1187,8 @@ export const App: React.FC = () => {
           return a.comp.nextSlotTime.getTime() - b.comp.nextSlotTime.getTime();
         });
         rule = computedList[0].rule;
-        effectiveMedKey = (rule.medicineKey as MedicineKey) || 'general_medicine';
+        effectiveMedKey =
+          (rule.medicineKey as Exclude<MedicineKey, 'all_medicines'>) || 'general_medicine';
       }
     }
 
@@ -970,6 +1248,8 @@ export const App: React.FC = () => {
     const settings = waterSettingsRef.current;
     if (!settings.enabled) return false;
     const now = Date.now();
+    // 3-minute startup / post-demo grace period so hydration card never pops up unsolicited on launch
+    if (now - sessionStartAtRef.current < 3 * 60 * 1000) return false;
     if (now < waterSnoozeUntilRef.current) return false;
 
     const d = new Date(now);
@@ -1121,6 +1401,126 @@ export const App: React.FC = () => {
     speakAssistant(text);
   };
 
+  const handleSendCustomPriyaReminder = (customText: string) => {
+    const clean = customText.trim();
+    if (!clean) return;
+    clearPromptTimers();
+    clearSnoozeTimer();
+    closeAllDrawers();
+    clearActiveCards();
+    playAlertChime();
+
+    const customPreset: CaregiverReminderPreset = {
+      id: 'bp_reminder',
+      chipLabel: clean,
+      medicineKey: 'bp_tablet',
+      messages: {
+        'hi-IN': clean,
+        'or-IN': clean,
+        'ml-IN': clean,
+        'ta-IN': clean,
+        'te-IN': clean,
+        'bn-IN': clean,
+        'mr-IN': clean,
+        'en-IN': clean
+      }
+    };
+    setPriyaReminder({ preset: customPreset, text: clean });
+    speakAssistant(clean);
+  };
+
+  // Zero-Recall Proactive Voice Check-In (8-language localized incoming overlay)
+  const handleTriggerProactiveCheckIn = (
+    kind: 'medicine' | 'hydration_hello' | 'custom',
+    customText?: string
+  ) => {
+    clearPromptTimers();
+    clearSnoozeTimer();
+    closeAllDrawers();
+    clearActiveCards();
+    playAlertChime();
+
+    const medicineEyebrow: Record<LanguageCode, string> = {
+      'en-IN': 'Evening Medicine Reminder',
+      'hi-IN': 'शाम की दवाई की याद',
+      'or-IN': 'ସନ୍ଧ୍ୟା ମେଡିସିନ୍ ସ୍ମରଣ',
+      'te-IN': 'సాయంత్రం మందు గుర్తు',
+      'ml-IN': 'വൈകുന്നേരത്തെ മരുന്ന് ഓർമ്മ',
+      'ta-IN': 'மாலை மருந்து நினைவூட்டல்',
+      'bn-IN': 'সন্ধ্যার ওষুধের মনে করানো',
+      'mr-IN': 'संध्याकाळच्या औषधाची आठवण'
+    };
+
+    const gentleEyebrow: Record<LanguageCode, string> = {
+      'en-IN': 'Gentle Check-In from Priya',
+      'hi-IN': 'प्रिया का प्यार भरा संदेश',
+      'or-IN': 'ପ୍ରିୟାଙ୍କ ସ୍ନେହଭରା ସନ୍ଦେଶ',
+      'te-IN': 'ప్రియ నుండి ప్రేమతో పలకరింపు',
+      'ml-IN': 'പ്രിയയുടെ സ്നേഹാന്വേഷണം',
+      'ta-IN': 'பிரியாவின் அன்பான நலம் விசாரிப்பு',
+      'bn-IN': 'প্রিয়ার স্নেহের খোঁজখবর',
+      'mr-IN': 'प्रियाकडून प्रेमाची चौकशी'
+    };
+
+    const medicinePrompts: Record<LanguageCode, string> = {
+      'en-IN':
+        'Namaskar Maa, Priya sent a gentle reminder—time for your evening medicine and a glass of water. Tap anywhere to answer.',
+      'hi-IN':
+        'नमस्कार माँ, प्रिया ने प्यार भरा संदेश भेजा है—शाम की दवा और एक गिलास पानी लेने का समय हो गया है। जवाब देने के लिए कहीं भी टैप करें।',
+      'or-IN':
+        'ନମସ୍କାର ମାଆ, ପ୍ରିୟା ଏକ ସ୍ନେହଭରା ସନ୍ଦେଶ ପଠାଇଛନ୍ତି—ସନ୍ଧ୍ୟା ମେଡିସିନ୍ ଏବଂ ଗୋଟିଏ ଗ୍ଲାସ୍ ପାଣି ପିଇବାର ସମୟ ହୋଇଯାଇଛି। ଉତ୍ତର ଦେବାକୁ ଏଠାରେ ଟାପ୍ କରନ୍ତୁ।',
+      'te-IN':
+        'నమస్కారం అమ్మా, ప్రియ ప్రేమతో గుర్తు చేస్తోంది—సాయంత్రం మెడిసిన్ వేసుకుని ఒక గ్లాసు నీళ్ళు తాగే సమయం అయింది. మాట్లాడటానికి ఇక్కడ నొక్కండి.',
+      'ml-IN':
+        'നമസ്കാരം അമ്മേ, പ്രിയ സ്നേഹപൂർവ്വം ഓർമ്മിപ്പിക്കുന്നു—വൈകുന്നേരത്തെ മരുന്ന് കഴിക്കാനും ഒരു ഗ്ലാസ് വെള്ളം കുടിക്കാനും സമയമായി. മറുപടി പറയാൻ ഇവിടെ തൊടൂ.',
+      'ta-IN':
+        'வணக்கம் அம்மா, பிரியா அன்புடன் நினைவூட்டுகிறார்—மாலை மருந்து சாப்பிட்டு ஒரு கிளாஸ் தண்ணீர் குடிக்கும் நேரம் ஆகிவிட்டது. பேச இங்கே தொடவும்.',
+      'bn-IN':
+        'নমস্কার মা, প্রিয়া স্নেহভরে মনে করিয়ে দিচ্ছে—সন্ধ্যার ওষুধ খেয়ে এক গ্লাস জল খাওয়ার সময় হয়েছে। উত্তর দিতে এখানে ট্যাপ করুন।',
+      'mr-IN':
+        'नमस्कार आई, प्रियाने प्रेमाने आठवण करून दिली आहे—संध्याकाळचे औषध घेण्याची आणि एक ग्लास पाणी पिण्याची वेळ झाली आहे. बोलण्यासाठी येथे टॅप करा.'
+    };
+
+    const hydrationHelloPrompts: Record<LanguageCode, string> = {
+      'en-IN':
+        'Namaskar Maa, Priya is checking in on you—did you drink a glass of water, and how are you feeling right now? Tap below to reply.',
+      'hi-IN':
+        'नमस्कार माँ, प्रिया आपका हाल पूछ रही है—क्या आपने पानी पिया और अभी आपकी तबीयत कैसी है? बोलने के लिए नीचे टैप करें।',
+      'or-IN':
+        'ନମସ୍କାର ମାଆ, ପ୍ରିୟା ଆପଣଙ୍କ ଖବର ନେଉଛନ୍ତି—ଆପଣ ପାଣି ପିଇଛନ୍ତି କି ଏବଂ ଏବେ କେମିତି ଅନୁଭବ କରୁଛନ୍ତି? କହିବାକୁ ତଳେ ଟାପ୍ କରନ୍ତୁ।',
+      'te-IN':
+        'నమస్కారం అమ్మా, ప్రియ మీ ఆరోగ్యం గురించి అడుగుతోంది—నీళ్ళు తాగారా, ఇప్పుడు ఎలా ఉన్నారు? మాట్లాడటానికి కింద నొక్కండి.',
+      'ml-IN':
+        'നമസ്കാരം അമ്മേ, പ്രിയ അന്വേഷിക്കുന്നു—വെള്ളം കുടിച്ചോ, ഇപ്പോൾ സുഖമാണോ? മറുപടി പറയാൻ താഴെ തൊടൂ.',
+      'ta-IN':
+        'வணக்கம் அம்மா, பிரியா உங்கள் நலம் விசாரிக்கிறாள்—தண்ணீர் குடித்தீர்களா, இப்போது எப்படி இருக்கிறீர்கள்? பேச கீழே தொடவும்.',
+      'bn-IN':
+        'নমস্কার মা, প্রিয়া তোমার খোঁজ নিচ্ছে—তুমি কি জল খেয়েছ আর এখন কেমন আছ? বলতে নিচে ট্যাপ করো।',
+      'mr-IN':
+        'नमस्कार आई, प्रिया तुझी चौकशी करत आहे—तू पाणी प्यायलीस का आणि आत्ता कसं वाटतंय? बोलण्यासाठी खाली टॅप कर.'
+    };
+
+    const eyebrow =
+      kind === 'medicine'
+        ? medicineEyebrow[language] || medicineEyebrow['hi-IN']
+        : gentleEyebrow[language] || gentleEyebrow['hi-IN'];
+
+    const promptText =
+      kind === 'custom' && customText?.trim()
+        ? customText.trim()
+        : kind === 'medicine'
+        ? medicinePrompts[language] || medicinePrompts['hi-IN']
+        : hydrationHelloPrompts[language] || hydrationHelloPrompts['hi-IN'];
+
+    setProactiveCheckIn({
+      kind,
+      eyebrow,
+      promptText,
+      spokenText: promptText
+    });
+    speakAssistant(promptText);
+  };
+
   // Feature 2: Document Explainer Helpers
   const handleExplainPreset = async (presetId: DocumentPresetId) => {
     clearPromptTimers();
@@ -1138,6 +1538,7 @@ export const App: React.FC = () => {
     if (exp.extractedSchedules && exp.extractedSchedules.length > 0) {
       try {
         await savePrescriptionRules(exp.extractedSchedules);
+        await refreshCounts();
       } catch {
         // Ignore Rx persist error
       }
@@ -1168,6 +1569,7 @@ export const App: React.FC = () => {
       if (exp.extractedSchedules && exp.extractedSchedules.length > 0) {
         try {
           await savePrescriptionRules(exp.extractedSchedules);
+          await refreshCounts();
         } catch {
           // Ignore Rx persist error
         }
@@ -1221,9 +1623,9 @@ export const App: React.FC = () => {
     ]);
     setTodayHydration(hydration);
     todayHydrationRef.current = hydration;
-    setDailyRecapData({ memories: mems, medLogs: meds, hydration });
 
     if (mems.length === 0 && meds.length === 0 && hydration.todayCount === 0) {
+      setDailyRecapData({ memories: mems, medLogs: meds, hydration, spokenText: langConfig.dailyRecapEmpty });
       speakAssistant(langConfig.dailyRecapEmpty);
       return;
     }
@@ -1250,6 +1652,7 @@ export const App: React.FC = () => {
       mems.length === 0 && meds.length === 0
         ? `${waterLine}।`
         : `${langConfig.dailyRecapTemplate(memSummary, medSummary)} ${waterLine}।`;
+    setDailyRecapData({ memories: mems, medLogs: meds, hydration, spokenText: spoken });
     speakAssistant(spoken);
   };
 
@@ -1270,10 +1673,17 @@ export const App: React.FC = () => {
 
     setConsecutiveFailures(0);
     setLanguage(langCode);
-    localStorage.setItem(LANGUAGE_STORAGE_KEY, langCode);
+    setHasConfirmedLang(true);
+    try {
+      localStorage.setItem(SELECTED_LANG_KEY, langCode);
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, langCode);
+    } catch {
+      // Ignore storage error
+    }
     setRecentHistory([]);
     recentHistoryRef.current = [];
     setShowLanguageOverlay(false);
+    setShowLanguageMenu(false);
     setMicNotice(null);
 
     if (!cloudVoiceReadyRef.current && !isSpeechRecognitionSupported()) {
@@ -1291,6 +1701,49 @@ export const App: React.FC = () => {
     }));
   };
 
+  const handleOnboardingComplete = (session: AuthSession, chosenLang: LanguageCode) => {
+    try {
+      localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
+      localStorage.setItem(SELECTED_LANG_KEY, chosenLang);
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, chosenLang);
+    } catch {
+      // Ignore storage error
+    }
+    setAuthSession(session);
+    setHasConfirmedLang(true);
+    setOnboardingJustFinished(true);
+    setLanguage(chosenLang);
+    setShowLanguageOverlay(false);
+    setShowLanguageMenu(false);
+    const selected = LANGUAGES[chosenLang];
+    setAppState('idle');
+    setAssistantText(selected.greeting);
+    setDebugInfo((prev) => ({
+      ...prev,
+      language: chosenLang,
+      lastEvent: `Signed in (+91 ${session.phone}) in ${chosenLang}`
+    }));
+  };
+
+  const handleSignOut = () => {
+    clearPromptTimers();
+    clearSnoozeTimer();
+    clearActiveCards();
+    closeAllDrawers();
+    stopSpeaking();
+    if (activeVoiceSessionRef.current) {
+      activeVoiceSessionRef.current.stop(true);
+    }
+    try {
+      localStorage.removeItem(AUTH_SESSION_KEY);
+    } catch {
+      // Ignore storage error
+    }
+    setAuthSession(null);
+    setOnboardingJustFinished(false);
+    setDebugInfo((prev) => ({ ...prev, lastEvent: 'Signed out to onboarding' }));
+  };
+
   const handleLoadDemoData = async () => {
     clearPromptTimers();
     clearSnoozeTimer();
@@ -1302,6 +1755,7 @@ export const App: React.FC = () => {
       await seedDemoMedicineLogs(language);
       await seedDemoPrescriptions();
       await seedDemoHydration();
+      sessionStartAtRef.current = Date.now();
       await refreshCounts();
       setDemoLoaded(true);
       playSuccessChime();
@@ -1464,6 +1918,8 @@ export const App: React.FC = () => {
       ? 'awaiting_video_call_confirmation'
       : pendingReadAgain
       ? 'awaiting_read_again_confirmation'
+      : pendingMusicChoice
+      ? 'awaiting_music_choice'
       : null;
 
     let finalTranscript = browserTranscript;
@@ -1501,33 +1957,64 @@ export const App: React.FC = () => {
       }
     }
 
-    if (!classificationResult || (classificationResult.error && !effectiveCloudReady)) {
-      if (!browserTranscript.trim()) {
-        const rawErr = classificationResult?.serverError || classificationResult?.error || '';
-        const isServerFailure = Boolean(
-          rawErr && /http\s*(429|5\d\d)|timeout|failed|unreachable|abort|network/i.test(rawErr)
-        );
-        triggerFailureGuardrail(langConfig.couldNotHear, rawErr, isServerFailure);
-        return;
-      }
+    const isRateLimitedError = Boolean(classificationResult?.rateLimited);
+    const rawCloudErr = classificationResult?.serverError || classificationResult?.error || '';
 
-      setLiveTranscript(browserTranscript);
-      classificationResult = await classifyIntent(
-        browserTranscript,
-        language,
-        Boolean(pendingMemory || pendingMedicine || pendingCallContact || pendingReadAgain),
-        cloudContext
-      );
-      finalTranscript = browserTranscript;
-    } else {
-      if (classificationResult.error) {
-        const rawErr = classificationResult.serverError || classificationResult.error || '';
-        const isServerFailure = Boolean(
-          rawErr && /http\s*(429|5\d\d)|timeout|failed|unreachable|abort|network/i.test(rawErr)
+    if (!classificationResult || classificationResult.error) {
+      if (browserTranscript.trim()) {
+        setLiveTranscript(browserTranscript);
+        const fallbackResult = isRateLimitedError
+          ? {
+              ...classifyOffline(browserTranscript, language, pendingMusicChoice),
+              sttEngine: 'browser-stt (offline fallback)',
+              keyConfigured: Boolean(classificationResult?.keyConfigured),
+              rateLimited: true,
+              serverError: rawCloudErr
+            }
+          : !effectiveCloudReady
+          ? await classifyIntent(
+              browserTranscript,
+              language,
+              Boolean(pendingMemory || pendingMedicine || pendingCallContact || pendingReadAgain),
+              cloudContext
+            )
+          : {
+              ...classifyOffline(browserTranscript, language, pendingMusicChoice),
+              sttEngine: 'browser-stt (offline fallback)',
+              keyConfigured: Boolean(classificationResult?.keyConfigured),
+              serverError: rawCloudErr
+            };
+
+        if (
+          isRateLimitedError &&
+          (fallbackResult.intent === 'unknown' || fallbackResult.confidence < 0.6)
+        ) {
+          setShowQuickActions(true);
+          triggerFailureGuardrail(langConfig.cloudRateLimited, rawCloudErr, true);
+          return;
+        }
+        classificationResult = fallbackResult;
+        finalTranscript = browserTranscript;
+      } else {
+        const isServerFailure =
+          isRateLimitedError ||
+          Boolean(
+            rawCloudErr &&
+              /http\s*(429|5\d\d)|quota|high-demand|rate.?limit|timeout|failed|unreachable|abort|network/i.test(
+                rawCloudErr
+              )
+          );
+        if (isRateLimitedError) {
+          setShowQuickActions(true);
+        }
+        triggerFailureGuardrail(
+          isRateLimitedError ? langConfig.cloudRateLimited : langConfig.couldNotHear,
+          rawCloudErr,
+          isServerFailure
         );
-        triggerFailureGuardrail(langConfig.couldNotHear, rawErr, isServerFailure);
         return;
       }
+    } else {
       setLiveTranscript(finalTranscript || browserTranscript || '');
     }
 
@@ -1666,7 +2153,8 @@ export const App: React.FC = () => {
         await handleCheckMedicineTrigger(
           medKey,
           classificationResult.slots.medicineName || classificationResult.slots.item,
-          Boolean(classificationResult.slots.askingSchedule)
+          Boolean(classificationResult.slots.askingSchedule),
+          classificationResult.slots.queryMode
         );
         break;
       }
@@ -1732,6 +2220,23 @@ export const App: React.FC = () => {
 
       case 'daily_recap': {
         await handleDailyRecap();
+        setConsecutiveFailures(0);
+        break;
+      }
+
+      case 'switch_theme': {
+        const nextTheme: ThemeMode =
+          classificationResult.slots.targetTheme === 'dark' ||
+          classificationResult.slots.targetTheme === 'light'
+            ? classificationResult.slots.targetTheme
+            : theme === 'dark'
+            ? 'light'
+            : 'dark';
+        setTheme(nextTheme);
+        playSuccessChime();
+        speakAssistant(
+          nextTheme === 'dark' ? langConfig.darkThemeConfirmed : langConfig.lightThemeConfirmed
+        );
         setConsecutiveFailures(0);
         break;
       }
@@ -1837,7 +2342,13 @@ export const App: React.FC = () => {
       case 'general_answer': {
         clearActiveCards();
         const replyText = classificationResult.reply || langConfig.greeting;
-        speakAssistant(replyText);
+        if (classificationResult.slots?.awaitingMusicChoice) {
+          setPendingMusicChoice(true);
+          speakAndScheduleReprompt(replyText, language, () => setPendingMusicChoice(false));
+        } else {
+          setPendingMusicChoice(false);
+          speakAssistant(replyText);
+        }
         appendTurn(finalTranscript, replyText);
         setConsecutiveFailures(0);
         break;
@@ -1868,9 +2379,26 @@ export const App: React.FC = () => {
 
       case 'play_music': {
         clearActiveCards();
-        const bhajan = getBhajanForLanguage(language);
+        setPendingMusicChoice(false);
+        const action = classificationResult.slots?.musicAction;
+        const fallbackClassic = getClientClassicMusicAction(
+          toMusicLanguageCode(language, finalTranscript)
+        );
+        const resolvedAction = action || fallbackClassic;
+        const bhajan: Bhajan = action
+          ? {
+              id: 'music_' + Date.now(),
+              title: resolvedAction.title,
+              artist: resolvedAction.artist,
+              language: resolvedAction.language,
+              searchQuery: resolvedAction.searchQuery
+            }
+          : getBhajanForLanguage(language);
         setActiveMusic(bhajan);
-        speakAssistant(langConfig.playingBhajanTemplate(bhajan.title, bhajan.artist));
+        const playReply =
+          classificationResult.reply || formatClientMusicConfirm(bhajan.title, bhajan.language);
+        speakAssistant(playReply);
+        appendTurn(finalTranscript, playReply);
         setConsecutiveFailures(0);
         break;
       }
@@ -1893,6 +2421,7 @@ export const App: React.FC = () => {
     clearSnoozeTimer();
     setLiveTranscript('');
     setMicNotice(null);
+    setShowHintsDrawer(false);
     setAppState('listening');
 
     const session = listen({
@@ -2021,17 +2550,110 @@ export const App: React.FC = () => {
     }
   }, [checkIfWaterReminderDue, isBusyForHydration, triggerWaterReminderCard]);
 
+  // Live "Today at a Glance" medicine & water computations
+  const primaryRxRule =
+    activePrescriptions.find((r) => r.medicineKey === 'bp_tablet') ||
+    activePrescriptions[0] ||
+    null;
+  const primaryDoseLog = primaryRxRule
+    ? todayMedLogs.find((d) => d.medicineKey === primaryRxRule.medicineKey) || null
+    : todayMedLogs.find((d) => d.medicineKey === 'bp_tablet') || todayMedLogs[0] || null;
+
+  let glanceMedLabel = `${langConfig.bpShortLabel}: ${langConfig.notYetShort}`;
+  let glanceMedTone: 'safe' | 'warn' | 'accent' = 'accent';
+  const glanceMedKey: MedicineKey =
+    (primaryRxRule?.medicineKey as MedicineKey) || primaryDoseLog?.medicineKey || 'bp_tablet';
+
+  const glanceMedShort =
+    glanceMedKey === 'sugar_tablet'
+      ? langConfig.sugarShortLabel
+      : glanceMedKey === 'bp_tablet'
+      ? langConfig.bpShortLabel
+      : getMedicineDisplayName(glanceMedKey, language);
+
+  if (primaryRxRule) {
+    const comp = computeNextDose(primaryRxRule, todayMedLogs, new Date(nowTick));
+    if (comp.status === 'completed_today' && comp.lastTakenLog) {
+      const takenClock = new Date(comp.lastTakenLog.takenAt).toLocaleTimeString([], {
+        hour: 'numeric',
+        minute: '2-digit'
+      });
+      glanceMedLabel = `${glanceMedShort}: ✓ ${takenClock}`;
+      glanceMedTone = 'safe';
+    } else if (comp.status === 'due_now') {
+      glanceMedLabel = `${glanceMedShort}: ${langConfig.dueNowShort}`;
+      glanceMedTone = 'warn';
+    } else {
+      const nextClock = formatSlotClock(comp.nextSlot.hour, comp.nextSlot.minute);
+      glanceMedLabel = `${glanceMedShort}: ${nextClock}`;
+      glanceMedTone = comp.status === 'missed_today_next_tomorrow' ? 'warn' : 'accent';
+    }
+  } else if (primaryDoseLog) {
+    const takenClock = new Date(primaryDoseLog.takenAt).toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+    glanceMedLabel = `${glanceMedShort}: ✓ ${takenClock}`;
+    glanceMedTone = 'safe';
+  }
+
+  const handleRunHintPrompt = async (hintText: string, index: number) => {
+    clearPromptTimers();
+    setShowHintsDrawer(false);
+    if (index === 0) {
+      const result = await findMemory(langConfig.defaultKeysItem, 'keys');
+      if (result.matches.length > 0) {
+        playRecallAudio(result.matches[0]);
+      } else {
+        speakAssistant(langConfig.notFoundMemory);
+      }
+      return;
+    }
+    if (index === 1) {
+      await handleLogMedicineTrigger(
+        'bp_tablet',
+        getMedicineDisplayName('bp_tablet', language),
+        hintText,
+        null
+      );
+      return;
+    }
+    await runScamCheck(activeMessage);
+  };
+
   return (
     <div className={`smriti-shell ${largeText ? 'ultra-large' : ''}`}>
-      {/* TOP HEADER */}
+      {!authSession || !hasConfirmedLang ? (
+        <OnboardingFlow
+          initialStage={!authSession ? 'login' : 'language'}
+          theme={theme}
+          onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          initialLanguage={language}
+          existingSession={authSession}
+          onComplete={handleOnboardingComplete}
+        />
+      ) : (
+        <div
+          className={onboardingJustFinished ? 'main-app-enter' : ''}
+          style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+        >
+      {/* MINIMALIST EDITORIAL HEADER (56px) */}
       <header className="top-bar">
         <div
           className="brand-wrapper"
           onClick={handleBrandClick}
           title="Triple-tap to toggle system inspector"
         >
-          <span className="brand-dot" />
-          <h1 className="brand-title">Smriti</h1>
+          <span
+            className={`brand-dot ${
+              appState === 'listening'
+                ? 'dot-listening'
+                : cloudVoiceReady && isOnline
+                ? 'dot-online'
+                : 'dot-offline'
+            }`}
+          />
+          <h1 className="brand-title">Tarang</h1>
         </div>
         <div className="top-actions">
           <button
@@ -2040,26 +2662,121 @@ export const App: React.FC = () => {
             onClick={handleLoadDemoData}
             aria-label="Load Demo Data"
           >
-            {demoLoaded ? '✓ Demo Ready' : 'Demo Data'}
+            {demoLoaded ? (
+              <>
+                <SvgCheck size={13} />
+                <span>Demo Ready</span>
+              </>
+            ) : (
+              <span>Demo</span>
+            )}
           </button>
           <button
+            type="button"
+            className="theme-toggle-btn"
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            {theme === 'dark' ? <SvgSun size={16} /> : <SvgMoon size={16} />}
+          </button>
+          <button
+            type="button"
+            className="logout-icon-btn"
+            onClick={handleSignOut}
+            aria-label="Log out"
+            title="Log out"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
+            </svg>
+          </button>
+          <button
+            type="button"
             className="lang-pill-btn"
-            onClick={() => {
-              clearPromptTimers();
-              clearSnoozeTimer();
-              stopSpeaking();
-              activeVoiceSessionRef.current?.stop(true);
-              setShowLanguageOverlay(true);
-            }}
+            onClick={() => setShowLanguageMenu((prev) => !prev)}
             aria-label="Switch Language"
+            aria-expanded={showLanguageMenu}
           >
             <span>{langConfig.shortLabel}</span>
-            <span style={{ fontSize: '12px' }}>▾</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
           </button>
+
+          {showLanguageMenu && (
+            <>
+              <div
+                className="lang-popover-backdrop"
+                onClick={() => setShowLanguageMenu(false)}
+              />
+              <div className="lang-popover" role="menu" aria-label="Choose language">
+                {(Object.keys(LANGUAGES) as LanguageCode[]).map((code) => {
+                  const item = LANGUAGES[code];
+                  const isActive = code === language;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      className={`lang-popover-item ${isActive ? 'is-active' : ''}`}
+                      onClick={() => handleSelectLanguage(code)}
+                    >
+                      <span className="lang-popover-names">
+                        <span className="lang-popover-native">{item.nativeName}</span>
+                        <span className="lang-popover-english">{item.englishName}</span>
+                      </span>
+                      {isActive && <SvgCheck size={16} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       </header>
 
-      {/* NOTICES */}
+      {/* CALM STRIP NOTICES */}
+      {!isOnline && (
+        <div className="offline-strip">Offline mode active — saved memories &amp; medicines work locally</div>
+      )}
+
+      {/* LIVE TODAY AT A GLANCE STRIP (Hidden during SOS or Scam Overlay) */}
+      {!sosActive && !scamResult && (
+        <section className="glance-strip" aria-label="Today at a Glance">
+          <button
+            type="button"
+            className="glance-cell"
+            onClick={() => handleCheckMedicineTrigger(glanceMedKey, undefined, Boolean(primaryRxRule))}
+          >
+            <span className={`glance-icon-dot tone-${glanceMedTone}`} aria-hidden="true">
+              <SvgPill size={16} />
+            </span>
+            <span className="glance-text-col">
+              <span className={`glance-label is-${glanceMedTone}`}>{glanceMedLabel}</span>
+            </span>
+          </button>
+          <div className="glance-divider" aria-hidden="true" />
+          <button
+            type="button"
+            className="glance-cell"
+            onClick={() => void handleCheckWaterTrigger()}
+          >
+            <span className="glance-icon-dot tone-water" aria-hidden="true">
+              <SvgWater size={16} />
+            </span>
+            <span className="glance-text-col">
+              <span className="glance-label is-water">
+                {langConfig.waterShortLabel}: {todayHydration.todayCount} / {todayHydration.targetGlasses}
+              </span>
+            </span>
+          </button>
+        </section>
+      )}
+
       {demoNotice && <div className="info-banner">{demoNotice}</div>}
       {micNotice && <div className="info-banner">{micNotice}</div>}
       {browserSupportError && <div className="alert-banner">{browserSupportError}</div>}
@@ -2067,62 +2784,95 @@ export const App: React.FC = () => {
       {/* TRIPLE-TAP HIDDEN DEBUG INSPECTOR */}
       {showDebug && (
         <div className="debug-panel">
-          <div className="debug-title">⚙️ Smriti System Inspector (Triple-Tap Active)</div>
-          <div className="debug-row">
-            <strong>Model Used:</strong> {debugInfo.model || serverModel} |{' '}
-            <strong>API Keys:</strong> Gemini: {geminiConfigured ? 'Yes ✓' : 'No'} / Sarvam:{' '}
-            {sarvamConfigured ? 'Yes ✓' : 'No'}
+          <div className="debug-title">Tarang System Inspector (Triple-Tap)</div>
+          <div className="debug-grid">
+            <div className="debug-cell">
+              <span className="debug-key">Theme</span>
+              <span className="debug-val">{theme.toUpperCase()}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">Model Used</span>
+              <span className="debug-val">{debugInfo.model || serverModel}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">STT Engine</span>
+              <span className="debug-val">{debugInfo.sttEngine}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">TTS Engine</span>
+              <span className="debug-val">{getActiveTtsEngine() || debugInfo.ttsEngine}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">TTS Latency</span>
+              <span className="debug-val">{getLastTtsLatencyMs() || debugInfo.ttsLatencyMs || 0} ms</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">TTS Cache</span>
+              <span className="debug-val">{getLastTtsCache() || debugInfo.ttsCache}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">Detected Tone</span>
+              <span className="debug-val">{debugInfo.detectedTone || 'calm'}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">Audio Bytes</span>
+              <span className="debug-val">{debugInfo.audioBytes ?? (debugInfo.lastAudioClip?.bytes || 0)}</span>
+            </div>
+            <div className="debug-cell is-wide">
+              <span className="debug-key">Raw Transcript</span>
+              <span className="debug-val">{debugInfo.rawTranscript || '(none)'}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">Intent</span>
+              <span className="debug-val">{debugInfo.intent}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">Rescue Applied</span>
+              <span className="debug-val">{debugInfo.rescueApplied || 'none'}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">Confidence</span>
+              <span className="debug-val">{Math.round(debugInfo.confidence * 100)}%</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">API Keys</span>
+              <span className="debug-val">
+                G:{geminiConfigured ? 'Y' : 'N'} / S:{sarvamConfigured ? 'Y' : 'N'}
+              </span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">Saved Memories</span>
+              <span className="debug-val">{memoriesCount}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">Today Meds</span>
+              <span className="debug-val">{todayMedLogs.length}</span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">Water Today</span>
+              <span className="debug-val">
+                {todayHydration.todayCount} / {todayHydration.targetGlasses}
+              </span>
+            </div>
+            <div className="debug-cell">
+              <span className="debug-key">A11y Prefs</span>
+              <span className="debug-val">
+                {speechRate.toUpperCase()} · {largeText ? 'LARGE' : 'STD'}
+              </span>
+            </div>
+            <div className="debug-cell is-wide">
+              <span className="debug-key">Last Server Error</span>
+              <span className="debug-val">{getLastTtsError() || debugInfo.lastError || '(none)'}</span>
+            </div>
+            <div className="debug-cell is-wide">
+              <span className="debug-key">Last Event</span>
+              <span className="debug-val">{debugInfo.lastEvent}</span>
+            </div>
           </div>
-          <div className="debug-row">
-            <strong>STT Engine:</strong> {debugInfo.sttEngine}
-          </div>
-          <div className="debug-row">
-            <strong>TTS Engine:</strong> {getActiveTtsEngine() || debugInfo.ttsEngine} |{' '}
-            <strong>Cache:</strong> {getLastTtsCache() || debugInfo.ttsCache} |{' '}
-            <strong>Last TTS Latency:</strong>{' '}
-            {getLastTtsLatencyMs() || debugInfo.ttsLatencyMs || 0} ms
-          </div>
-          <div className="debug-row">
-            <strong>Detected Tone:</strong> {debugInfo.detectedTone || 'calm'} |{' '}
-            <strong>Audio Bytes:</strong>{' '}
-            {debugInfo.audioBytes ?? (debugInfo.lastAudioClip?.bytes || 0)}
-          </div>
-          <div className="debug-row">
-            <strong>Raw Transcript:</strong> {debugInfo.rawTranscript || '(none)'}
-          </div>
-          <div className="debug-row">
-            <strong>Intent:</strong> {debugInfo.intent} |{' '}
-            <strong>Rescue Applied:</strong> {debugInfo.rescueApplied || 'none'} |{' '}
-            <strong>Confidence:</strong> {Math.round(debugInfo.confidence * 100)}%
-          </div>
-          <div className="debug-row">
-            <strong>Slots:</strong> {JSON.stringify(debugInfo.slots)}
-          </div>
-          <div className="debug-row">
-            <strong>Speech Rate:</strong> {speechRate.toUpperCase()} |{' '}
-            <strong>Large Text:</strong> {largeText ? 'ON' : 'OFF'}
-          </div>
-          <div className="debug-row">
-            <strong>Last Server Error:</strong>{' '}
-            {getLastTtsError() || debugInfo.lastError || '(none)'}
-          </div>
-          <div className="debug-row">
-            <strong>Saved Memories:</strong> {memoriesCount} |{' '}
-            <strong>Today Meds:</strong> {todayMedLogs.length}
-          </div>
-          <div className="debug-row">
-            <strong>Recorded Clip:</strong>{' '}
-            {debugInfo.lastAudioClip
-              ? `hasAudio: ${debugInfo.lastAudioClip.hasAudio}, bytes: ${debugInfo.lastAudioClip.bytes}`
-              : 'none'}
-          </div>
-          <div className="debug-row">
-            <strong>Last Event:</strong> {debugInfo.lastEvent}
-          </div>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '10px' }}>
+          <div className="debug-actions-row">
             <button
+              type="button"
               className="debug-clear-btn"
-              style={{ marginTop: 0 }}
               onClick={async () => {
                 await clearAllMemories();
                 await refreshCounts();
@@ -2133,8 +2883,8 @@ export const App: React.FC = () => {
               Clear Memories
             </button>
             <button
-              className="debug-clear-btn"
-              style={{ marginTop: 0, backgroundColor: '#111827' }}
+              type="button"
+              className="debug-clear-btn is-danger"
               onClick={async () => {
                 await clearAllMemories();
                 await clearMedicineLogs();
@@ -2162,7 +2912,7 @@ export const App: React.FC = () => {
                 setDemoLoaded(false);
                 clearActiveCards();
                 await refreshCounts();
-                setDebugInfo((p) => ({ ...p, lastEvent: 'All Smriti data reset' }));
+                setDebugInfo((p) => ({ ...p, lastEvent: 'All Tarang data reset' }));
               }}
             >
               Reset All Data
@@ -2173,271 +2923,839 @@ export const App: React.FC = () => {
 
       {/* CENTER STAGE */}
       <main className="main-stage">
-        <div className="status-row">
-          <span className={`status-pill status-${appState}`}>
-            <span className="status-indicator-dot" />
-            {appState === 'idle' && langConfig.readyLabel}
-            {appState === 'listening' && langConfig.listening}
-            {appState === 'thinking' && langConfig.oneMoment}
-            {appState === 'speaking' && langConfig.speakingLabel}
-          </span>
-          {speechRate === 'slow' && (
-            <button
-              className="a11y-badge-btn"
-              onClick={() => setSpeechRate('normal')}
-              title="Tap to return speech speed to normal"
-            >
-              🐢 Slow Voice ✕
-            </button>
-          )}
-          {largeText && (
-            <button
-              className="a11y-badge-btn"
-              onClick={() => setLargeText(false)}
-              title="Tap to return text size to normal"
-            >
-              Aa Big Text ✕
-            </button>
-          )}
-        </div>
-
-        {/* PRIORITY FEATURE CARDS */}
-
-        {/* F1-A. DOUBLE-DOSE WARNING CARD */}
-        {doubleDoseWarning ? (
-          <div className="action-card card-double-dose">
-            <div className="double-dose-badge">⚠️ {langConfig.doubleDoseTitle}</div>
-            <div className="assistant-text-large" style={{ color: '#991B1B' }}>
-              {doubleDoseWarning.displayName}
-            </div>
-            <div className="med-earlier-pill">{doubleDoseWarning.timeDesc}</div>
-            <p className="double-dose-subtext">
-              {langConfig.doubleDoseWarningTemplate(
-                doubleDoseWarning.displayName,
-                doubleDoseWarning.timeDesc
-              )}
-            </p>
-            {!doubleDoseWarning.earlierDose.audioBlob && (
-              <div className="recall-item-time">{langConfig.demoSampleNotice}</div>
-            )}
-            <button
-              type="button"
-              className={`giant-button btn-playback ${
-                playingClipId === `dd_${doubleDoseWarning.earlierDose.id}` ? 'is-playing' : ''
+        <div className="stage-top-region">
+          <div className="status-line-row">
+            <span
+              className={`status-text-clean ${
+                appState !== 'idle' ? `is-${appState}` : ''
               }`}
-              onClick={(e) => {
-                e.stopPropagation();
-                const d = doubleDoseWarning.earlierDose;
-                replayRecordVoiceInPlace(
-                  `dd_${d.id}`,
-                  d.audioBlob,
-                  langConfig.doubleDoseWarningTemplate(
-                    doubleDoseWarning.displayName,
-                    doubleDoseWarning.timeDesc
-                  ),
-                  d.language || language
-                );
-              }}
             >
-              {playingClipId === `dd_${doubleDoseWarning.earlierDose.id}`
-                ? doubleDoseWarning.earlierDose.audioBlob
-                  ? `🔊 ${langConfig.playingVoiceLabel}`
-                  : `🔊 ${langConfig.playingNoteLabel}`
-                : doubleDoseWarning.earlierDose.audioBlob
-                ? `🔊 ${langConfig.playEarlierVoiceLabel}`
-                : `🔊 ${langConfig.readSavedNoteAgainLabel}`}
-            </button>
-            <button
-              type="button"
-              className="giant-button btn-yes"
-              onClick={(e) => {
-                e.stopPropagation();
-                clipPlaybackTokenRef.current += 1;
-                setPlayingClipId(null);
-                clearPromptTimers();
-                clearSnoozeTimer();
-                stopSpeaking();
-                setDoubleDoseWarning(null);
-                speakAssistant(langConfig.cancelledReply);
-              }}
-            >
-              ✓ {langConfig.doubleDoseRejectLabel}
-            </button>
-            <button
-              type="button"
-              className="subtle-link-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                commitMedicineLog(
-                  doubleDoseWarning.medicineKey,
+              {appState === 'idle' && langConfig.readyLabel}
+              {appState === 'listening' && langConfig.listening}
+              {appState === 'thinking' && langConfig.oneMoment}
+              {appState === 'speaking' && langConfig.speakingLabel}
+            </span>
+            {speechRate === 'slow' && (
+              <button
+                type="button"
+                className="a11y-badge-btn"
+                onClick={() => setSpeechRate('normal')}
+                title="Tap to return speech speed to normal"
+              >
+                <span>Slow Voice</span>
+                <SvgClose size={12} />
+              </button>
+            )}
+            {largeText && (
+              <button
+                type="button"
+                className="a11y-badge-btn"
+                onClick={() => setLargeText(false)}
+                title="Tap to return text size to normal"
+              >
+                <span>Aa Large</span>
+                <SvgClose size={12} />
+              </button>
+            )}
+          </div>
+
+          {/* PRIORITY FEATURE CARDS */}
+
+          {/* F1-A. DOUBLE-DOSE WARNING CARD */}
+          {doubleDoseWarning ? (
+            <div className="action-card card-double-dose">
+              <div className="eyebrow-pill eyebrow-warn">
+                <SvgAlert size={15} />
+                <span>{langConfig.doubleDoseTitle}</span>
+              </div>
+              <div className="assistant-text-large">{doubleDoseWarning.displayName}</div>
+              <p className="double-dose-subtext">
+                {langConfig.doubleDoseWarningTemplate(
                   doubleDoseWarning.displayName,
-                  doubleDoseWarning.incomingTranscript,
-                  doubleDoseWarning.incomingAudioBlob
-                );
-              }}
-            >
-              {langConfig.doubleDoseForceLabel}
-            </button>
-          </div>
-        ) : pendingMedicine ? (
-          /* F1-B. CONFIRM SAFE MEDICINE LOG */
-          <div className="action-card">
-            <div className="assistant-text-large">
-              {langConfig.confirmMedTemplate(pendingMedicine.displayName)}
-            </div>
-            <div className="confirm-buttons-row">
-              <button
-                type="button"
-                className="giant-button btn-yes"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  commitMedicineLog(
-                    pendingMedicine.medicineKey,
-                    pendingMedicine.displayName,
-                    pendingMedicine.transcript,
-                    pendingMedicine.capturedAudioBlob
-                  );
-                }}
-              >
-                ✓ {langConfig.yesLabel}
-              </button>
-              <button
-                type="button"
-                className="giant-button btn-no"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  clearPromptTimers();
-                  clearSnoozeTimer();
-                  setPendingMedicine(null);
-                  speakAssistant(langConfig.cancelledReply);
-                }}
-              >
-                ✕ {langConfig.noLabel}
-              </button>
-            </div>
-          </div>
-        ) : checkMedicineResult ? (
-          /* F1-C. CHECK MEDICINE STATUS + DOCTOR PRESCRIPTION SCHEDULE CARD */
-          (() => {
-            const sched = checkMedicineResult.scheduleInfo || null;
-            const schedView = sched
-              ? formatScheduleSpeech(sched, sched.rule, language, new Date())
-              : null;
-            const isTakenCompleted =
-              Boolean(checkMedicineResult.dose) &&
-              (!sched || sched.status === 'completed_today');
-            const isDue = sched?.status === 'due_now';
-            const isMissed =
-              sched?.status === 'missed_today_next_tomorrow' ||
-              sched?.status === 'upcoming_today_with_missed_earlier';
-            const cardThemeClass = isTakenCompleted
-              ? 'card-med-taken'
-              : isDue
-              ? 'card-med-due'
-              : isMissed && !checkMedicineResult.dose
-              ? 'card-med-missed'
-              : checkMedicineResult.dose && !sched
-              ? 'card-med-taken'
-              : 'card-med-pending';
-            const badgeThemeClass = isTakenCompleted
-              ? 'med-status-badge-ok'
-              : isDue
-              ? 'med-status-badge-due'
-              : isMissed && !checkMedicineResult.dose
-              ? 'med-status-badge-missed'
-              : checkMedicineResult.dose && !sched
-              ? 'med-status-badge-ok'
-              : 'med-status-badge-pending';
-            const statusBadgeLabel = schedView
-              ? schedView.statusBadge
-              : checkMedicineResult.dose
-              ? `✓ ${langConfig.alreadyTakenTitle}`
-              : langConfig.notTakenYetTitle;
+                  doubleDoseWarning.timeDesc
+                )}
+              </p>
 
-            return (
-              <div className={`action-card ${cardThemeClass}`}>
-                <div className={badgeThemeClass}>{statusBadgeLabel}</div>
-                <div className="assistant-text-large">{checkMedicineResult.displayName}</div>
+              {/* Proof Inset: Exact logged time + Priya notified + inline earlier voice playback */}
+              <div className="double-dose-proof-inset">
+                <div className="double-dose-meta-row">
+                  <span className="double-dose-time-badge">
+                    <SvgClock size={15} />
+                    <span>{doubleDoseWarning.timeDesc}</span>
+                  </span>
+                  <span className="priya-notified-pill">
+                    <SvgCheck size={12} />
+                    <span>{langConfig.priyaNotifiedLabel}</span>
+                  </span>
+                </div>
+                {!doubleDoseWarning.earlierDose.audioBlob && (
+                  <div className="recall-demo-note">{langConfig.demoSampleNotice}</div>
+                )}
+                <button
+                  type="button"
+                  className={`giant-button btn-playback ${
+                    playingClipId === `dd_${doubleDoseWarning.earlierDose.id}` ? 'is-playing' : ''
+                  }`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const d = doubleDoseWarning.earlierDose;
+                    replayRecordVoiceInPlace(
+                      `dd_${d.id}`,
+                      d.audioBlob,
+                      langConfig.doubleDoseWarningTemplate(
+                        doubleDoseWarning.displayName,
+                        doubleDoseWarning.timeDesc
+                      ),
+                      d.language || language
+                    );
+                  }}
+                >
+                  <SvgSpeaker size={18} />
+                  <span>
+                    {playingClipId === `dd_${doubleDoseWarning.earlierDose.id}`
+                      ? doubleDoseWarning.earlierDose.audioBlob
+                        ? langConfig.playingVoiceLabel
+                        : langConfig.playingNoteLabel
+                      : doubleDoseWarning.earlierDose.audioBlob
+                      ? langConfig.playEarlierVoiceLabel
+                      : langConfig.readSavedNoteAgainLabel}
+                  </span>
+                </button>
+              </div>
 
-                {checkMedicineResult.dose && (
-                  <>
-                    <div className="med-earlier-pill">
-                      ✓ {formatClockAndAgo(checkMedicineResult.dose.takenAt, language)}
+              <div className="confirm-buttons-stack">
+                <button
+                  type="button"
+                  className="giant-button btn-yes"
+                  style={{ minHeight: '60px' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    clipPlaybackTokenRef.current += 1;
+                    setPlayingClipId(null);
+                    clearPromptTimers();
+                    clearSnoozeTimer();
+                    stopSpeaking();
+                    setDoubleDoseWarning(null);
+                    speakAssistant(langConfig.cancelledReply);
+                  }}
+                >
+                  <SvgCheck size={18} />
+                  <span>{langConfig.doubleDoseRejectLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="subtle-link-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    commitMedicineLog(
+                      doubleDoseWarning.medicineKey,
+                      doubleDoseWarning.displayName,
+                      doubleDoseWarning.incomingTranscript,
+                      doubleDoseWarning.incomingAudioBlob
+                    );
+                  }}
+                >
+                  {langConfig.doubleDoseForceLabel}
+                </button>
+              </div>
+            </div>
+          ) : pendingMedicine ? (
+            /* F1-B. CONFIRM SAFE MEDICINE LOG */
+            <div className="action-card">
+              <div className="eyebrow-pill eyebrow-accent">
+                <SvgPill size={15} />
+                <span>{langConfig.pleaseConfirmLabel}</span>
+              </div>
+              <div className="assistant-text-large">
+                {langConfig.confirmMedTemplate(pendingMedicine.displayName)}
+              </div>
+              {pendingMedicine.transcript && (
+                <div className="transcript-quote-pill">“{pendingMedicine.transcript}”</div>
+              )}
+              <div className="confirm-buttons-stack">
+                <button
+                  type="button"
+                  className="giant-button btn-yes"
+                  style={{ minHeight: '58px' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    commitMedicineLog(
+                      pendingMedicine.medicineKey,
+                      pendingMedicine.displayName,
+                      pendingMedicine.transcript,
+                      pendingMedicine.capturedAudioBlob
+                    );
+                  }}
+                >
+                  <SvgCheck size={18} />
+                  <span>{langConfig.yesLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="giant-button btn-secondary"
+                  style={{ minHeight: '58px' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    clearPromptTimers();
+                    clearSnoozeTimer();
+                    setPendingMedicine(null);
+                    speakAssistant(langConfig.cancelledReply);
+                  }}
+                >
+                  <SvgClose size={18} />
+                  <span>{langConfig.noLabel}</span>
+                </button>
+              </div>
+            </div>
+          ) : checkMedicineResult ? (
+            checkMedicineResult.medicineKey === 'all_medicines' &&
+            checkMedicineResult.fullSchedule ? (
+              (() => {
+                const fs = checkMedicineResult.fullSchedule!;
+                const needsAction = fs.hasTakeTonight || fs.hasDueNow;
+                const dueRule = fs.dueMedicineRule;
+                const takeTonightBtnLabel =
+                  language === 'or-IN'
+                    ? '✓ ମୁଁ ଆଜି ରାତିର ଔଷଧ ଖାଇଲି'
+                    : language === 'te-IN'
+                    ? '✓ నేను ఈ రాత్రి మందు వేసుకున్నాను'
+                    : language === 'ml-IN'
+                    ? '✓ ഞാൻ രാത്രിയിലെ മരുന്ന് കഴിച്ചു'
+                    : language === 'ta-IN'
+                    ? '✓ இரவு மருந்தை சாப்பிட்டுவிட்டேன்'
+                    : language === 'bn-IN'
+                    ? '✓ আমি রাতের ওষুধ খেয়েছি'
+                    : language === 'mr-IN'
+                    ? '✓ मी रात्रीचे औषध घेतले'
+                    : '✓ मैंने रात की दवाई ले ली';
+
+                return (
+                  <div className="action-card">
+                    <div
+                      className={`eyebrow-pill ${
+                        needsAction ? 'eyebrow-warn' : 'eyebrow-safe'
+                      }`}
+                    >
+                      <SvgPill size={15} />
+                      <span>{getDoctorRxHeaderLabel(language)}</span>
                     </div>
-                    {!checkMedicineResult.dose.audioBlob && (
-                      <div className="recall-item-time">{langConfig.demoSampleNotice}</div>
+                    <div className="card-headline-xl">{checkMedicineResult.displayName}</div>
+
+                    <div className="med-schedule-list">
+                      {fs.items.map((item) => {
+                        const pillClass =
+                          item.status === 'TAKE_TONIGHT' || item.status === 'DUE_NOW'
+                            ? 'is-take-tonight'
+                            : item.status === 'TAKEN'
+                            ? 'is-taken'
+                            : item.status === 'NOT_NEEDED_TONIGHT'
+                            ? 'is-not-needed'
+                            : 'is-upcoming';
+
+                        return (
+                          <div key={item.rule.medicineKey} className="med-schedule-row">
+                            <div className="med-schedule-row-top">
+                              <span className="med-schedule-name">{item.localizedName}</span>
+                              <span className="rx-pattern-code">{item.rule.patternCode}</span>
+                            </div>
+                            <span className={`med-schedule-pill ${pillClass}`}>
+                              {item.statusPill}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="confirm-buttons-stack">
+                      {needsAction && dueRule && (
+                        <button
+                          type="button"
+                          className="giant-button btn-yes"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            commitMedicineLog(
+                              dueRule.medicineKey as MedicineKey,
+                              getMedicineDisplayName(
+                                dueRule.medicineKey as MedicineKey,
+                                language
+                              ),
+                              'Bedtime confirm',
+                              null
+                            );
+                          }}
+                        >
+                          <SvgCheck size={18} />
+                          <span>{takeTonightBtnLabel}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className="giant-button btn-secondary"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          clipPlaybackTokenRef.current += 1;
+                          setPlayingClipId(null);
+                          clearPromptTimers();
+                          clearSnoozeTimer();
+                          stopSpeaking();
+                          setCheckMedicineResult(null);
+                        }}
+                      >
+                        {langConfig.doneBtnLabel}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+            /* F1-C. CHECK MEDICINE STATUS + DOCTOR'S PRESCRIPTION TICKET CARD */
+            (() => {
+              const nowDate = new Date(nowTick);
+              const sched = checkMedicineResult.scheduleInfo || null;
+              const schedView = sched
+                ? formatScheduleSpeech(sched, sched.rule, language, nowDate)
+                : null;
+              const isTakenCompleted =
+                Boolean(checkMedicineResult.dose) &&
+                (!sched || sched.status === 'completed_today');
+              const isDue = sched?.status === 'due_now';
+              const isMissed =
+                sched?.status === 'missed_today_next_tomorrow' ||
+                sched?.status === 'upcoming_today_with_missed_earlier';
+              const eyebrowTone = isTakenCompleted
+                ? 'eyebrow-safe'
+                : isDue || (isMissed && !checkMedicineResult.dose)
+                ? 'eyebrow-warn'
+                : checkMedicineResult.dose && !sched
+                ? 'eyebrow-safe'
+                : 'eyebrow-accent';
+              const rawStatusLabel = schedView
+                ? schedView.statusBadge
+                : checkMedicineResult.dose
+                ? langConfig.alreadyTakenTitle
+                : langConfig.notTakenYetTitle;
+
+              return (
+                <div className="action-card">
+                  <div className={`eyebrow-pill ${eyebrowTone}`}>
+                    {isTakenCompleted ? <SvgCheck size={15} /> : <SvgPill size={15} />}
+                    <span>{cleanBadgeText(rawStatusLabel)}</span>
+                  </div>
+                  <div className="card-headline-xl">{checkMedicineResult.displayName}</div>
+
+                  {checkMedicineResult.dose && (
+                    <>
+                      <div className="med-earlier-pill">
+                        <SvgCheck size={15} />
+                        <span>{formatClockAndAgo(checkMedicineResult.dose.takenAt, language)}</span>
+                      </div>
+                      {!checkMedicineResult.dose.audioBlob && (
+                        <div className="recall-demo-note">{langConfig.demoSampleNotice}</div>
+                      )}
+                    </>
+                  )}
+
+                  {sched && schedView && (
+                    <div className="rx-ticket-inset">
+                      <div className="rx-ticket-header">
+                        <span className="rx-doctor-wrap">
+                          <SvgDoc size={15} />
+                          <span>{sched.rule.doctorName}</span>
+                        </span>
+                        <span className="rx-pattern-code">{sched.rule.patternCode}</span>
+                      </div>
+
+                      <div className="rx-slot-row">
+                        {sched.rule.slots.map((slot, idx) => {
+                          const slotWin =
+                            slot.hour < 12 ? 'm' : slot.hour < 17 ? 'a' : 'e';
+                          const takenInWindow = todayMedLogs.some((log) => {
+                            if (
+                              sched.rule.medicineKey !== 'general_medicine' &&
+                              log.medicineKey !== sched.rule.medicineKey
+                            ) {
+                              return false;
+                            }
+                            const h = new Date(log.takenAt).getHours();
+                            const logWin = h < 12 ? 'm' : h < 17 ? 'a' : 'e';
+                            return logWin === slotWin;
+                          });
+                          return (
+                            <span
+                              key={idx}
+                              className={`rx-slot-pill ${takenInWindow ? 'is-taken' : ''}`}
+                            >
+                              {takenInWindow ? (
+                                <SvgCheck size={13} />
+                              ) : (
+                                <span className="rx-slot-ring" aria-hidden="true" />
+                              )}
+                              <span>{formatSlotClock(slot.hour, slot.minute)}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+
+                      <div className="rx-slot-row" style={{ fontSize: '13.5px', color: 'var(--ink-secondary)' }}>
+                        <span>{getDoctorRxHeaderLabel(language)}: {schedView.slotSummary}</span>
+                      </div>
+
+                      <div className="rx-divider" />
+
+                      <div className="rx-live-callout">
+                        <SvgClock size={16} />
+                        <span>
+                          {formatSlotClock(nowDate.getHours(), nowDate.getMinutes())} →{' '}
+                          {cleanBadgeText(schedView.nextDoseHighlight)}
+                        </span>
+                      </div>
+
+                      {schedView.safetyNote && (
+                        <div className="rx-safety-note">{schedView.safetyNote}</div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="confirm-buttons-stack">
+                    {checkMedicineResult.dose && (
+                      <button
+                        type="button"
+                        className={`giant-button btn-playback ${
+                          playingClipId === `med_${checkMedicineResult.dose.id}` ? 'is-playing' : ''
+                        }`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const d = checkMedicineResult.dose!;
+                          replayRecordVoiceInPlace(
+                            `med_${d.id}`,
+                            d.audioBlob,
+                            `${langConfig.alreadyTakenTitle}: ${d.displayName} (${formatClockAndAgo(
+                              d.takenAt,
+                              language
+                            )})`,
+                            d.language || language
+                          );
+                        }}
+                      >
+                        <SvgSpeaker size={18} />
+                        <span>
+                          {playingClipId === `med_${checkMedicineResult.dose.id}`
+                            ? checkMedicineResult.dose.audioBlob
+                              ? langConfig.playingVoiceLabel
+                              : langConfig.playingNoteLabel
+                            : checkMedicineResult.dose.audioBlob
+                            ? langConfig.playMyVoiceAgainLabel
+                            : langConfig.readSavedNoteAgainLabel}
+                        </span>
+                      </button>
+                    )}
+
+                    {(!checkMedicineResult.dose || sched?.status === 'due_now') && (
+                      <button
+                        type="button"
+                        className="giant-button btn-yes"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          commitMedicineLog(
+                            checkMedicineResult.medicineKey,
+                            checkMedicineResult.displayName,
+                            'Manual confirm',
+                            null
+                          );
+                        }}
+                      >
+                        <SvgCheck size={18} />
+                        <span>{langConfig.iJustTookItLabel}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="giant-button btn-secondary"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        clipPlaybackTokenRef.current += 1;
+                        setPlayingClipId(null);
+                        clearPromptTimers();
+                        clearSnoozeTimer();
+                        stopSpeaking();
+                        setCheckMedicineResult(null);
+                      }}
+                    >
+                      {langConfig.doneBtnLabel}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+            )
+          ) : priyaReminder ? (
+            /* F1-D. MESSAGE FROM PRIYA CARD */
+            <div className="action-card">
+              <div className="eyebrow-pill eyebrow-accent">
+                <SvgHeart size={15} />
+                <span>{langConfig.priyaMessageHeader}</span>
+              </div>
+              <div className="assistant-text-large">{priyaReminder.text}</div>
+              <div className="confirm-buttons-stack">
+                <button
+                  type="button"
+                  className="giant-button btn-yes"
+                  onClick={async () => {
+                    clearSnoozeTimer();
+                    const medKey: MedicineKey = priyaReminder.preset.medicineKey || 'bp_tablet';
+                    const medName = getMedicineDisplayName(medKey, language);
+                    const recent = await getRecentMedicineDose(medKey, 6);
+                    if (recent) {
+                      await handleLogMedicineTrigger(medKey, medName, 'Priya reminder', null);
+                    } else {
+                      await commitMedicineLog(medKey, medName, 'Priya reminder confirmed', null);
+                    }
+                  }}
+                >
+                  <SvgCheck size={18} />
+                  <span>{langConfig.yesTookItLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="giant-button btn-secondary"
+                  onClick={() => {
+                    clearSnoozeTimer();
+                    const savedPreset = priyaReminder.preset;
+                    setPriyaReminder(null);
+                    speakAssistant(langConfig.snoozeReply);
+                    snoozeTimerRef.current = setTimeout(() => {
+                      if (!sosActive && appState === 'idle') {
+                        handleSendPriyaReminder(savedPreset);
+                      }
+                    }, 20000);
+                  }}
+                >
+                  <SvgClock size={17} />
+                  <span>{langConfig.remindLaterLabel}</span>
+                </button>
+              </div>
+            </div>
+          ) : activeDocument ? (
+            /* F2. DOCUMENT EXPLAINER RESULT CARD */
+            <div className="action-card">
+              <SampleDocumentArtwork
+                presetId={activeDocument.presetId}
+                imageDataUrl={activeDocument.imageDataUrl}
+              />
+              {activeDocument.loading ? (
+                <div className="assistant-text-large">{langConfig.readingDocWait}</div>
+              ) : activeDocument.explanation ? (
+                <>
+                  <div className="eyebrow-pill eyebrow-accent">
+                    <SvgDoc size={15} />
+                    <span>{activeDocument.explanation.title}</span>
+                  </div>
+                  <div className="assistant-text-large" style={{ fontSize: '21px' }}>
+                    {activeDocument.explanation.summarySpoken}
+                  </div>
+                  {activeDocument.explanation.keyPoints.length > 0 && (
+                    <ul className="doc-keypoints-list">
+                      {activeDocument.explanation.keyPoints.map((pt, i) => (
+                        <li key={i}>{pt}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {activeDocument.explanation.extractedSchedules &&
+                    activeDocument.explanation.extractedSchedules.length > 0 && (
+                      <div className="doc-rx-saved-pill">
+                        <SvgCheck size={15} />
+                        <span>{langConfig.rxSavedNoteLabel}</span>
+                      </div>
+                    )}
+                  {activeDocument.explanation.warning && (
+                    <div className="doc-warning-pill">{activeDocument.explanation.warning}</div>
+                  )}
+                  <div className="confirm-buttons-stack">
+                    {activeDocument.explanation.canSaveAsMedicine && (
+                      <button
+                        type="button"
+                        className="giant-button btn-yes"
+                        onClick={() => {
+                          const medKey = activeDocument.explanation?.medicineKey || 'bp_tablet';
+                          handleLogMedicineTrigger(
+                            medKey,
+                            getMedicineDisplayName(medKey, language),
+                            activeDocument.explanation?.title || '',
+                            null
+                          );
+                        }}
+                      >
+                        <SvgPill size={18} />
+                        <span>{langConfig.logThisMedLabel}</span>
+                      </button>
                     )}
                     <button
                       type="button"
-                      className={`giant-button btn-playback ${
-                        playingClipId === `med_${checkMedicineResult.dose.id}` ? 'is-playing' : ''
-                      }`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const d = checkMedicineResult.dose!;
-                        replayRecordVoiceInPlace(
-                          `med_${d.id}`,
-                          d.audioBlob,
-                          `${langConfig.alreadyTakenTitle}: ${d.displayName} (${formatClockAndAgo(
-                            d.takenAt,
-                            language
-                          )})`,
-                          d.language || language
-                        );
+                      className="giant-button btn-playback"
+                      onClick={() =>
+                        speakAssistant(activeDocument.explanation!.summarySpoken)
+                      }
+                    >
+                      <SvgSpeaker size={18} />
+                      <span>{langConfig.readAgainBtnLabel}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="giant-button btn-secondary"
+                      onClick={() => {
+                        clearPromptTimers();
+                        clearSnoozeTimer();
+                        stopSpeaking();
+                        setActiveDocument(null);
                       }}
                     >
-                      {playingClipId === `med_${checkMedicineResult.dose.id}`
-                        ? checkMedicineResult.dose.audioBlob
-                          ? `🔊 ${langConfig.playingVoiceLabel}`
-                          : `🔊 ${langConfig.playingNoteLabel}`
-                        : checkMedicineResult.dose.audioBlob
-                        ? `🔊 ${langConfig.playMyVoiceAgainLabel}`
-                        : `🔊 ${langConfig.readSavedNoteAgainLabel}`}
+                      {langConfig.doneBtnLabel}
                     </button>
-                  </>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          ) : waterReminderCard ? (
+            /* F5. CALM HYDRATION REMINDER & 8-GLASS PROGRESS CARD */
+            <div className="action-card">
+              <div className="eyebrow-pill eyebrow-water">
+                <SvgWater size={15} />
+                <span>{cleanBadgeText(langConfig.waterReminderBadge)}</span>
+              </div>
+              <div className="assistant-text-large">{langConfig.waterReminderPrompt}</div>
+
+              <div className="hydration-meter-inset">
+                <div className="hydration-meter-head">
+                  <span className="hydration-meter-label">{langConfig.todayWaterLabel}</span>
+                  <span className="hydration-editorial-count">
+                    {waterReminderCard.count} / {waterReminderCard.target}
+                  </span>
+                </div>
+                <div className="hydration-segments-row" aria-label={langConfig.waterProgressLabel(waterReminderCard.count, waterReminderCard.target)}>
+                  {Array.from({ length: Math.max(1, waterReminderCard.target) }).map((_, idx) => (
+                    <span
+                      key={idx}
+                      className={`hydration-seg ${idx < waterReminderCard.count ? 'is-filled' : ''}`}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="confirm-buttons-stack">
+                <button
+                  type="button"
+                  className="giant-button btn-water-primary"
+                  onClick={() => handleLogWaterTrigger()}
+                >
+                  <SvgCheck size={18} />
+                  <span>{langConfig.waterDrankBtnLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="giant-button btn-secondary"
+                  onClick={handleSnoozeWater}
+                >
+                  <SvgClock size={17} />
+                  <span>{langConfig.waterSnoozeBtnLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="subtle-link-btn"
+                  onClick={() => {
+                    clearPromptTimers();
+                    stopSpeaking();
+                    setWaterReminderCard(null);
+                  }}
+                >
+                  {langConfig.doneBtnLabel}
+                </button>
+              </div>
+            </div>
+          ) : dailyRecapData ? (
+            /* F4. TODAY'S SUMMARY 3-ROW DIGEST RECAP CARD */
+            <div className="action-card">
+              <div className="eyebrow-pill eyebrow-accent">
+                <SvgDoc size={15} />
+                <span>{langConfig.dailyRecapTitle}</span>
+              </div>
+
+              <div className="recap-digest-card">
+                <div className="recap-digest-row">
+                  <span className="recap-row-icon is-safe" aria-hidden="true">
+                    <SvgPill size={17} />
+                  </span>
+                  <div className="recap-row-body">
+                    <span className="recap-row-title">{langConfig.medicinesLabel}</span>
+                    <span className="recap-row-value">
+                      {dailyRecapData.medLogs.length > 0
+                        ? `${dailyRecapData.medLogs.length} · ${dailyRecapData.medLogs[0].displayName}`
+                        : langConfig.notYetShort}
+                    </span>
+                  </div>
+                </div>
+                <div className="recap-digest-row">
+                  <span className="recap-row-icon is-water" aria-hidden="true">
+                    <SvgWater size={17} />
+                  </span>
+                  <div className="recap-row-body">
+                    <span className="recap-row-title">{langConfig.waterShortLabel}</span>
+                    <span className="recap-row-value">
+                      {langConfig.waterProgressLabel(
+                        dailyRecapData.hydration.todayCount,
+                        dailyRecapData.hydration.targetGlasses
+                      )}
+                    </span>
+                  </div>
+                </div>
+                <div className="recap-digest-row">
+                  <span className="recap-row-icon" aria-hidden="true">
+                    <SvgKey size={17} />
+                  </span>
+                  <div className="recap-row-body">
+                    <span className="recap-row-title">{langConfig.memoriesLabel}</span>
+                    <span className="recap-row-value">
+                      {dailyRecapData.memories.length > 0
+                        ? `${dailyRecapData.memories.length} · ${dailyRecapData.memories[0].item} (${dailyRecapData.memories[0].place})`
+                        : '0'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="card-subtitle-muted" style={{ color: 'var(--ink-primary)' }}>
+                {dailyRecapData.spokenText}
+              </div>
+
+              <div className="confirm-buttons-stack">
+                <button
+                  type="button"
+                  className="giant-button btn-playback"
+                  onClick={() => speakAssistant(dailyRecapData.spokenText)}
+                >
+                  <SvgSpeaker size={18} />
+                  <span>{langConfig.readAgainBtnLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="giant-button btn-secondary"
+                  onClick={() => {
+                    clearPromptTimers();
+                    stopSpeaking();
+                    setDailyRecapData(null);
+                  }}
+                >
+                  {langConfig.doneBtnLabel}
+                </button>
+              </div>
+            </div>
+          ) : pendingMemory ? (
+            /* EXISTING 1. CONFIRM SAVE MEMORY CARD */
+            <div className="action-card">
+              <div className="eyebrow-pill eyebrow-accent">
+                <SvgKey size={15} />
+                <span>{langConfig.pleaseConfirmLabel}</span>
+              </div>
+              <div className="assistant-text-large">
+                {langConfig.confirmSaveTemplate(pendingMemory.item, pendingMemory.place)}
+              </div>
+              {pendingMemory.transcript && (
+                <div className="transcript-quote-pill">“{pendingMemory.transcript}”</div>
+              )}
+              <div className="confirm-buttons-stack">
+                <button
+                  type="button"
+                  className="giant-button btn-yes"
+                  style={{ minHeight: '58px' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleConfirmSave();
+                  }}
+                >
+                  <SvgCheck size={18} />
+                  <span>{langConfig.yesLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="giant-button btn-secondary"
+                  style={{ minHeight: '58px' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleCancelSave();
+                  }}
+                >
+                  <SvgClose size={18} />
+                  <span>{langConfig.noLabel}</span>
+                </button>
+              </div>
+            </div>
+          ) : activeRecall ? (
+            /* EXISTING 2. MEMORY RECALL PLAYBACK CARD */
+            <div className="action-card">
+              <div className="eyebrow-pill eyebrow-accent">
+                <SvgKey size={15} />
+                <span>{langConfig.savedMemoryLabel}</span>
+              </div>
+              <div className="card-subtitle-muted">{activeRecall.item.item}</div>
+              <div className="card-headline-xl">{activeRecall.item.place}</div>
+
+              <div className="recall-meta-inset">
+                <div className="recall-meta-row">
+                  <SvgClock size={15} />
+                  <span>{formatTime(activeRecall.item.timestamp, language)}</span>
+                </div>
+                {activeRecall.item.audioBlob && activeRecall.item.audioBlob.size > 0 ? (
+                  <div className="recall-voice-chip">
+                    <span
+                      className={`mini-wave-bars ${
+                        playingClipId === `mem_${activeRecall.item.id}` ? 'is-animating' : ''
+                      }`}
+                      aria-hidden="true"
+                    >
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span>{langConfig.yourVoiceLabel}</span>
+                  </div>
+                ) : (
+                  <div className="recall-demo-note">
+                    {activeRecall.item.isDemo
+                      ? langConfig.demoSampleNotice
+                      : `${langConfig.savedNotePrefix} ${formatTime(activeRecall.item.timestamp, language)}`}
+                  </div>
                 )}
+              </div>
 
-                {sched && schedView && (
-                  <>
-                    <div className="med-rx-box">
-                      <div className="med-rx-box-head">
-                        <span className="med-rx-box-title">
-                          💊 {getDoctorRxHeaderLabel(language)}
-                        </span>
-                        <span className="med-rx-pattern-pill">{sched.rule.patternCode}</span>
-                      </div>
-                      <div className="med-rx-doctor-line">
-                        {sched.rule.medicineName} · {sched.rule.doctorName}
-                      </div>
-                      <div className="med-rx-slot-line">{schedView.slotSummary}</div>
-                    </div>
-
-                    <div className="med-next-dose-pill">{schedView.nextDoseHighlight}</div>
-
-                    {schedView.safetyNote && (
-                      <div className="med-safety-note">⚠ {schedView.safetyNote}</div>
-                    )}
-                  </>
-                )}
-
-                {(!checkMedicineResult.dose || sched?.status === 'due_now') && (
-                  <button
-                    type="button"
-                    className="giant-button btn-yes"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      commitMedicineLog(
-                        checkMedicineResult.medicineKey,
-                        checkMedicineResult.displayName,
-                        'Manual confirm',
-                        null
-                      );
-                    }}
-                  >
-                    ✓ {langConfig.iJustTookItLabel}
-                  </button>
-                )}
-
+              <div className="confirm-buttons-stack">
+                <button
+                  type="button"
+                  className={`giant-button btn-playback ${
+                    playingClipId === `mem_${activeRecall.item.id}` ? 'is-playing' : ''
+                  }`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const mem = activeRecall.item;
+                    replayRecordVoiceInPlace(
+                      `mem_${mem.id}`,
+                      mem.audioBlob,
+                      `${langConfig.youToldMe} ${mem.item}, ${mem.place}।`,
+                      mem.language || language
+                    );
+                  }}
+                >
+                  <SvgSpeaker size={18} />
+                  <span>
+                    {playingClipId === `mem_${activeRecall.item.id}`
+                      ? activeRecall.item.audioBlob
+                        ? langConfig.playingVoiceLabel
+                        : langConfig.playingNoteLabel
+                      : activeRecall.item.audioBlob
+                      ? langConfig.playMyVoiceAgainLabel
+                      : langConfig.readSavedNoteAgainLabel}
+                  </span>
+                </button>
                 <button
                   type="button"
                   className="giant-button btn-secondary"
@@ -2448,727 +3766,693 @@ export const App: React.FC = () => {
                     clearPromptTimers();
                     clearSnoozeTimer();
                     stopSpeaking();
-                    setCheckMedicineResult(null);
+                    setActiveRecall(null);
                   }}
                 >
-                  {langConfig.doneBtnLabel}
+                  {langConfig.doneBackLabel}
                 </button>
               </div>
-            );
-          })()
-        ) : priyaReminder ? (
-          /* F1-D. MESSAGE FROM PRIYA CARD */
-          <div className="action-card card-priya-msg">
-            <div className="priya-msg-badge">💜 {langConfig.priyaMessageHeader}</div>
-            <div className="assistant-text-large">{priyaReminder.text}</div>
-            <button
-              className="giant-button btn-yes"
-              onClick={async () => {
-                clearSnoozeTimer();
-                const medKey: MedicineKey = priyaReminder.preset.medicineKey || 'bp_tablet';
-                const medName = getMedicineDisplayName(medKey, language);
-                const recent = await getRecentMedicineDose(medKey, 6);
-                if (recent) {
-                  await handleLogMedicineTrigger(medKey, medName, 'Priya reminder', null);
-                } else {
-                  await commitMedicineLog(medKey, medName, 'Priya reminder confirmed', null);
-                }
-              }}
-            >
-              ✓ {langConfig.yesTookItLabel}
-            </button>
-            <button
-              className="giant-button btn-secondary"
-              onClick={() => {
-                clearSnoozeTimer();
-                const savedPreset = priyaReminder.preset;
-                setPriyaReminder(null);
-                speakAssistant(langConfig.snoozeReply);
-                snoozeTimerRef.current = setTimeout(() => {
-                  if (!sosActive && appState === 'idle') {
-                    handleSendPriyaReminder(savedPreset);
-                  }
-                }, 20000);
-              }}
-            >
-              ⏰ {langConfig.remindLaterLabel}
-            </button>
-          </div>
-        ) : activeDocument ? (
-          /* F2. DOCUMENT EXPLAINER RESULT CARD */
-          <div className="action-card doc-result-card">
-            <SampleDocumentArtwork
-              presetId={activeDocument.presetId}
-              imageDataUrl={activeDocument.imageDataUrl}
-            />
-            {activeDocument.loading ? (
-              <div className="assistant-text-large">{langConfig.readingDocWait}</div>
-            ) : activeDocument.explanation ? (
-              <>
-                <div className="doc-result-title">{activeDocument.explanation.title}</div>
-                <div className="assistant-text-large doc-spoken-summary">
-                  {activeDocument.explanation.summarySpoken}
-                </div>
-                {activeDocument.explanation.keyPoints.length > 0 && (
-                  <ul className="doc-keypoints-list">
-                    {activeDocument.explanation.keyPoints.map((pt, i) => (
-                      <li key={i}>{pt}</li>
-                    ))}
-                  </ul>
-                )}
-                {activeDocument.explanation.warning && (
-                  <div className="doc-warning-pill">
-                    ⚠️ {activeDocument.explanation.warning}
-                  </div>
-                )}
-                {activeDocument.explanation.canSaveAsMedicine && (
+            </div>
+          ) : ambiguousMatches ? (
+            /* EXISTING 3. AMBIGUOUS RECALL CARD */
+            <div className="action-card">
+              <div className="eyebrow-pill eyebrow-accent">
+                <SvgKey size={15} />
+                <span>{langConfig.savedMemoryLabel}</span>
+              </div>
+              <div className="assistant-text-large">{langConfig.whichItemQuestion}</div>
+              <div className="ambiguous-list">
+                {ambiguousMatches.map((m) => (
                   <button
-                    className="giant-button btn-yes"
+                    key={m.id}
+                    type="button"
+                    className="ambiguous-btn"
                     onClick={() => {
-                      const medKey = activeDocument.explanation?.medicineKey || 'bp_tablet';
-                      handleLogMedicineTrigger(
-                        medKey,
-                        getMedicineDisplayName(medKey, language),
-                        activeDocument.explanation?.title || '',
-                        null
-                      );
+                      clearPromptTimers();
+                      setAmbiguousMatches(null);
+                      playRecallAudio(m);
                     }}
                   >
-                    💊 {langConfig.logThisMedLabel}
+                    {m.item} ({m.place})
                   </button>
-                )}
-                <div className="confirm-buttons-row">
+                ))}
+              </div>
+            </div>
+          ) : pendingCallContact ? (
+            /* EXISTING 4. CONFIRM VIDEO CALL CARD (Monogram P) */
+            <div className="action-card">
+              <div className="caller-monogram" aria-hidden="true">
+                {pendingCallContact.name.charAt(0).toUpperCase()}
+              </div>
+              <div className="assistant-text-large" style={{ textAlign: 'center' }}>
+                {langConfig.confirmCallTemplate(pendingCallContact.name)}
+              </div>
+              <div className="confirm-buttons-stack">
+                <button
+                  type="button"
+                  className="giant-button btn-yes"
+                  onClick={() => {
+                    clearPromptTimers();
+                    const contact = pendingCallContact;
+                    setPendingCallContact(null);
+                    setActiveCallContact(contact);
+                    speakAssistant(langConfig.callingTemplate(contact.name));
+                  }}
+                >
+                  <SvgCheck size={18} />
+                  <span>{langConfig.yesLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="giant-button btn-secondary"
+                  onClick={() => {
+                    clearPromptTimers();
+                    setPendingCallContact(null);
+                    speakAssistant(langConfig.cancelledReply);
+                  }}
+                >
+                  <SvgClose size={18} />
+                  <span>{langConfig.noLabel}</span>
+                </button>
+              </div>
+            </div>
+          ) : activeCallContact ? (
+            /* EXISTING 5. ACTIVE CALL CARD */
+            <div className="action-card">
+              <div className="caller-monogram" aria-hidden="true">
+                {activeCallContact.name.charAt(0).toUpperCase()}
+              </div>
+              <div className="assistant-text-large" style={{ textAlign: 'center' }}>
+                {activeCallContact.name} ({activeCallContact.phone})
+              </div>
+              <p className="call-live-status">{langConfig.callActiveLabel}</p>
+              <div className="confirm-buttons-stack">
+                <a href={`tel:${activeCallContact.phone}`} className="giant-button btn-yes">
+                  <SvgPhone size={18} />
+                  <span>Tap to Open Phone Dial</span>
+                </a>
+                <button
+                  type="button"
+                  className="giant-button btn-secondary"
+                  onClick={() => {
+                    clearPromptTimers();
+                    setActiveCallContact(null);
+                    speakAssistant(langConfig.callEndedReply);
+                  }}
+                >
+                  <SvgClose size={18} />
+                  <span>{langConfig.endCallLabel}</span>
+                </button>
+              </div>
+            </div>
+          ) : activeMusic ? (
+            /* EXISTING 6. BULLETPROOF YOUTUBE / DEVOTIONAL MUSIC PLAYER */
+            <BhajanMusicPlayer
+              track={activeMusic}
+              uiLanguage={language}
+              onClose={() => {
+                clearPromptTimers();
+                setActiveMusic(null);
+                speakAssistant(langConfig.musicStoppedReply);
+              }}
+            />
+          ) : readingMessage ? (
+            /* EXISTING 7. READ MESSAGE & READ AGAIN CONFIRMATION */
+            <div className="action-card">
+              <div className="eyebrow-pill eyebrow-accent">
+                <span>
+                  {langConfig.messageFromLabel} {readingMessage.sender}
+                </span>
+              </div>
+              <div className="assistant-text-large" style={{ fontSize: '23px' }}>
+                “{readingMessage.text}”
+              </div>
+              <div className="read-again-question">{langConfig.readAgainQuestion}</div>
+              <div className="confirm-buttons-stack">
+                <button
+                  type="button"
+                  className="giant-button btn-yes"
+                  onClick={() => {
+                    clearPromptTimers();
+                    setPendingReadAgain(true);
+                    speakAndScheduleReprompt(
+                      langConfig.messageIntroTemplate(readingMessage.sender, readingMessage.text),
+                      language,
+                      () => {
+                        setPendingReadAgain(false);
+                        setReadingMessage(null);
+                      }
+                    );
+                  }}
+                >
+                  <SvgCheck size={18} />
+                  <span>{langConfig.yesLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="giant-button btn-secondary"
+                  onClick={() => {
+                    clearPromptTimers();
+                    setReadingMessage(null);
+                    setPendingReadAgain(false);
+                    speakAssistant(langConfig.cancelledReply);
+                  }}
+                >
+                  <SvgClose size={18} />
+                  <span>{langConfig.noLabel}</span>
+                </button>
+              </div>
+            </div>
+          ) : showQuickActions ? (
+            /* EXISTING 8. GUARDRAIL QUICK ACTIONS CARD (2 consecutive failures / rate-limit fallback) */
+            <div className="action-card">
+              <div className="eyebrow-pill eyebrow-warn">
+                <SvgBulb size={15} />
+                <span>{langConfig.quickTryLabel}</span>
+              </div>
+              <div className="card-subtitle-muted">{langConfig.pleaseTapOne}</div>
+              <button
+                type="button"
+                className="quick-action-btn"
+                onClick={async () => {
+                  clearPromptTimers();
+                  setShowQuickActions(false);
+                  setConsecutiveFailures(0);
+                  const result = await findMemory(langConfig.defaultKeysItem, 'keys');
+                  if (result.matches.length > 0) {
+                    playRecallAudio(result.matches[0]);
+                  } else {
+                    speakAssistant(langConfig.notFoundMemory);
+                  }
+                }}
+              >
+                <SvgKey size={18} />
+                <span>{langConfig.quickKeysPrompt}</span>
+              </button>
+              <button
+                type="button"
+                className="quick-action-btn"
+                onClick={() => {
+                  clearPromptTimers();
+                  setShowQuickActions(false);
+                  setConsecutiveFailures(0);
+                  void handleCheckMedicineTrigger('bp_tablet', undefined, true);
+                }}
+              >
+                <SvgPill size={18} />
+                <span>{getMedicineDisplayName('bp_tablet', language)}</span>
+              </button>
+              <button
+                type="button"
+                className="quick-action-btn"
+                onClick={() => {
+                  clearPromptTimers();
+                  setShowQuickActions(false);
+                  setConsecutiveFailures(0);
+                  void runScamCheck(activeMessage);
+                }}
+              >
+                <SvgShield size={18} />
+                <span>{langConfig.quickScamPrompt}</span>
+              </button>
+              <button
+                type="button"
+                className="subtle-link-btn"
+                onClick={() => {
+                  setShowQuickActions(false);
+                  void handleMicTap();
+                }}
+              >
+                {langConfig.trySpeakingAgainLabel}
+              </button>
+            </div>
+          ) : appState === 'idle' && !liveTranscript && assistantText === langConfig.greeting ? (
+            /* CALM IDLE GREETING EDITORIAL TEXT */
+            <div className="idle-greeting-block">
+              <div className="idle-greeting-text">{assistantText}</div>
+            </div>
+          ) : (
+            /* GENERAL ANSWER / VOICE RESPONSE CARD */
+            <div className="action-card">
+              <div className="assistant-text-large">
+                {appState === 'listening' ? langConfig.listeningSpeakNow : assistantText}
+              </div>
+              {appState !== 'listening' && liveTranscript && (
+                <div className="general-footer-quote">“{liveTranscript}”</div>
+              )}
+              {appState === 'listening' && !cloudVoiceReady && liveTranscript && (
+                <div className="general-footer-quote">“{liveTranscript}”</div>
+              )}
+              {appState === 'idle' && assistantText && (
+                <div className="confirm-buttons-stack">
                   <button
+                    type="button"
                     className="giant-button btn-playback"
-                    onClick={() =>
-                      speakAssistant(activeDocument.explanation!.summarySpoken)
-                    }
+                    onClick={() => speakAssistant(assistantText)}
                   >
-                    🔊 {langConfig.readAgainBtnLabel}
+                    <SvgSpeaker size={18} />
+                    <span>{langConfig.readAgainBtnLabel}</span>
                   </button>
                   <button
+                    type="button"
                     className="giant-button btn-secondary"
                     onClick={() => {
                       clearPromptTimers();
-                      clearSnoozeTimer();
                       stopSpeaking();
-                      setActiveDocument(null);
+                      setLiveTranscript('');
+                      setAssistantText(langConfig.greeting);
                     }}
                   >
-                    ✓ {langConfig.doneBtnLabel}
+                    {langConfig.doneBtnLabel}
                   </button>
                 </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* CONCENTRIC ACOUSTIC RING VOICE CENTERPIECE (196px stage) */}
+        <div className="mic-section">
+          <div className={`acoustic-stage is-${appState}`}>
+            <span className="acoustic-ring-outer" aria-hidden="true" />
+            <span className="acoustic-ring-inner" aria-hidden="true" />
+
+            {appState === 'listening' && (
+              <>
+                <span className="acoustic-ripple-ring" aria-hidden="true" />
+                <span className="acoustic-ripple-ring ring-delay" aria-hidden="true" />
               </>
-            ) : null}
-          </div>
-        ) : waterReminderCard ? (
-          /* F5. CALM HYDRATION REMINDER ("DRINK WATER") CARD */
-          <div className="action-card card-water-reminder">
-            <div className="water-badge">{langConfig.waterReminderBadge}</div>
-            <div className="water-icon-circle" aria-hidden="true">
-              <svg
-                width="30"
-                height="30"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="#0284C7"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
-              </svg>
-            </div>
-            <div className="assistant-text-large">{langConfig.waterReminderPrompt}</div>
-            <div className="water-progress-pill">
-              {langConfig.waterProgressLabel(waterReminderCard.count, waterReminderCard.target)}
-            </div>
-            <button
-              type="button"
-              className="giant-button btn-water-primary"
-              onClick={() => handleLogWaterTrigger()}
-            >
-              ✓ {langConfig.waterDrankBtnLabel}
-            </button>
-            <button
-              type="button"
-              className="giant-button btn-secondary"
-              onClick={handleSnoozeWater}
-            >
-              {langConfig.waterSnoozeBtnLabel}
-            </button>
-          </div>
-        ) : dailyRecapData ? (
-          /* F4. TODAY'S SUMMARY RECAP CARD */
-          <div className="action-card">
-            <div className="doc-result-title">📋 {langConfig.dailyRecapTitle}</div>
-            {dailyRecapData.memories.length === 0 &&
-            dailyRecapData.medLogs.length === 0 &&
-            dailyRecapData.hydration.todayCount === 0 ? (
-              <div className="assistant-text-large">{langConfig.dailyRecapEmpty}</div>
-            ) : (
-              <div className="recap-list">
-                <div className="recap-row recap-water">
-                  <span>
-                    {langConfig.waterDailyRecapLine(
-                      dailyRecapData.hydration.todayCount,
-                      dailyRecapData.hydration.targetGlasses
-                    )}
-                  </span>
-                </div>
-                {dailyRecapData.medLogs.map((d) => (
-                  <div key={d.id} className="recap-row recap-med">
-                    <span>💊 {d.displayName}</span>
-                    <span>{formatClockAndAgo(d.takenAt, language)}</span>
-                  </div>
-                ))}
-                {dailyRecapData.memories.map((m) => (
-                  <div key={m.id} className="recap-row recap-mem">
-                    <span>🔑 {m.item}</span>
-                    <span>{m.place}</span>
-                  </div>
-                ))}
-              </div>
             )}
-            <button
-              className="giant-button btn-secondary"
-              onClick={() => {
-                clearPromptTimers();
-                stopSpeaking();
-                setDailyRecapData(null);
-              }}
-            >
-              ✓ {langConfig.doneBtnLabel}
-            </button>
-          </div>
-        ) : pendingMemory ? (
-          /* EXISTING 1. CONFIRM SAVE MEMORY CARD */
-          <div className="action-card">
-            <div className="assistant-text-large">
-              {langConfig.confirmSaveTemplate(pendingMemory.item, pendingMemory.place)}
-            </div>
-            <div className="confirm-buttons-row">
-              <button
-                type="button"
-                className="giant-button btn-yes"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleConfirmSave();
-                }}
-              >
-                ✓ {langConfig.yesLabel}
-              </button>
-              <button
-                type="button"
-                className="giant-button btn-no"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleCancelSave();
-                }}
-              >
-                ✕ {langConfig.noLabel}
-              </button>
-            </div>
-          </div>
-        ) : activeRecall ? (
-          /* EXISTING 2. MEMORY RECALL PLAYBACK CARD */
-          <div className="action-card">
-            <div className="recall-detail-box">
-              <div className="recall-item-title">{activeRecall.item.item}</div>
-              <div className="recall-item-place">{activeRecall.item.place}</div>
-              <div className="recall-item-time">
-                {activeRecall.item.audioBlob && activeRecall.item.audioBlob.size > 0
-                  ? `${langConfig.recordedPrefix} ${formatTime(activeRecall.item.timestamp, language)}`
-                  : activeRecall.item.isDemo
-                  ? langConfig.demoSampleNotice
-                  : `${langConfig.savedNotePrefix} ${formatTime(activeRecall.item.timestamp, language)}`}
-              </div>
-            </div>
-            <button
-              type="button"
-              className={`giant-button btn-playback ${
-                playingClipId === `mem_${activeRecall.item.id}` ? 'is-playing' : ''
-              }`}
-              onClick={(e) => {
-                e.stopPropagation();
-                const mem = activeRecall.item;
-                replayRecordVoiceInPlace(
-                  `mem_${mem.id}`,
-                  mem.audioBlob,
-                  `${langConfig.youToldMe} ${mem.item}, ${mem.place}।`,
-                  mem.language || language
-                );
-              }}
-            >
-              {playingClipId === `mem_${activeRecall.item.id}`
-                ? activeRecall.item.audioBlob
-                  ? `🔊 ${langConfig.playingVoiceLabel}`
-                  : `🔊 ${langConfig.playingNoteLabel}`
-                : activeRecall.item.audioBlob
-                ? `🔊 ${langConfig.playMyVoiceAgainLabel}`
-                : `🔊 ${langConfig.readSavedNoteAgainLabel}`}
-            </button>
-            <button
-              type="button"
-              className="giant-button btn-secondary"
-              onClick={(e) => {
-                e.stopPropagation();
-                clipPlaybackTokenRef.current += 1;
-                setPlayingClipId(null);
-                clearPromptTimers();
-                clearSnoozeTimer();
-                stopSpeaking();
-                setActiveRecall(null);
-              }}
-            >
-              ✓ {langConfig.doneBackLabel}
-            </button>
-          </div>
-        ) : ambiguousMatches ? (
-          /* EXISTING 3. AMBIGUOUS RECALL CARD */
-          <div className="action-card">
-            <div className="assistant-text-large">{langConfig.whichItemQuestion}</div>
-            <div className="ambiguous-list">
-              {ambiguousMatches.map((m) => (
-                <button
-                  key={m.id}
-                  className="ambiguous-btn"
-                  onClick={() => {
-                    clearPromptTimers();
-                    setAmbiguousMatches(null);
-                    playRecallAudio(m);
-                  }}
-                >
-                  {m.item} ({m.place})
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : pendingCallContact ? (
-          /* EXISTING 4. CONFIRM CALL CARD */
-          <div className="action-card">
-            <div className="caller-avatar">📞</div>
-            <div className="assistant-text-large">
-              {langConfig.confirmCallTemplate(pendingCallContact.name)}
-            </div>
-            <div className="confirm-buttons-row">
-              <button
-                className="giant-button btn-yes"
-                onClick={() => {
-                  clearPromptTimers();
-                  const contact = pendingCallContact;
-                  setPendingCallContact(null);
-                  setActiveCallContact(contact);
-                  speakAssistant(langConfig.callingTemplate(contact.name));
-                }}
-              >
-                ✓ {langConfig.yesLabel}
-              </button>
-              <button
-                className="giant-button btn-no"
-                onClick={() => {
-                  clearPromptTimers();
-                  setPendingCallContact(null);
-                  speakAssistant(langConfig.cancelledReply);
-                }}
-              >
-                ✕ {langConfig.noLabel}
-              </button>
-            </div>
-          </div>
-        ) : activeCallContact ? (
-          /* EXISTING 5. ACTIVE CALL CARD */
-          <div className="call-card">
-            <div className="caller-avatar">👩‍💼</div>
-            <div className="assistant-text-large">
-              {activeCallContact.name} ({activeCallContact.phone})
-            </div>
-            <p className="call-live-status">● {langConfig.callActiveLabel}</p>
-            <a
-              href={`tel:${activeCallContact.phone}`}
-              className="giant-button btn-yes"
-              style={{ width: '100%' }}
-            >
-              📞 Tap to Open Phone Dial
-            </a>
-            <button
-              className="giant-button btn-no"
-              style={{ width: '100%' }}
-              onClick={() => {
-                clearPromptTimers();
-                setActiveCallContact(null);
-                speakAssistant(langConfig.callEndedReply);
-              }}
-            >
-              ✕ {langConfig.endCallLabel}
-            </button>
-          </div>
-        ) : activeMusic ? (
-          /* EXISTING 6. EMBEDDED YOUTUBE MUSIC PLAYER */
-          <div className="music-player-card">
-            <div className="video-container">
-              <iframe
-                src={`https://www.youtube-nocookie.com/embed/${activeMusic.youtubeId}?autoplay=1`}
-                title={activeMusic.title}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              />
-            </div>
-            <div className="music-title">{activeMusic.title}</div>
-            <div className="music-artist">{activeMusic.artist}</div>
-            <div style={{ display: 'flex', gap: '10px' }}>
-              <a
-                href={`https://www.youtube.com/watch?v=${activeMusic.youtubeId}`}
-                target="_blank"
-                rel="noreferrer"
-                className="giant-button btn-playback"
-                style={{ flex: 1 }}
-              >
-                ▶ Open in YouTube
-              </a>
-              <button
-                className="giant-button btn-no"
-                style={{ flex: 1 }}
-                onClick={() => {
-                  clearPromptTimers();
-                  setActiveMusic(null);
-                  speakAssistant(langConfig.musicStoppedReply);
-                }}
-              >
-                ⏹ {langConfig.stopMusicLabel}
-              </button>
-            </div>
-          </div>
-        ) : readingMessage ? (
-          /* EXISTING 7. READ MESSAGE & READ AGAIN CONFIRMATION */
-          <div className="action-card">
-            <div className="msg-from-label">
-              {langConfig.messageFromLabel} {readingMessage.sender}
-            </div>
-            <div className="assistant-text-large" style={{ fontSize: '24px', lineHeight: 1.4 }}>
-              “{readingMessage.text}”
-            </div>
-            <div className="read-again-question">{langConfig.readAgainQuestion}</div>
-            <div className="confirm-buttons-row">
-              <button
-                className="giant-button btn-yes"
-                onClick={() => {
-                  clearPromptTimers();
-                  setPendingReadAgain(true);
-                  speakAndScheduleReprompt(
-                    langConfig.messageIntroTemplate(readingMessage.sender, readingMessage.text),
-                    language,
-                    () => {
-                      setPendingReadAgain(false);
-                      setReadingMessage(null);
-                    }
-                  );
-                }}
-              >
-                ✓ {langConfig.yesLabel}
-              </button>
-              <button
-                className="giant-button btn-no"
-                onClick={() => {
-                  clearPromptTimers();
-                  setReadingMessage(null);
-                  setPendingReadAgain(false);
-                  speakAssistant(langConfig.cancelledReply);
-                }}
-              >
-                ✕ {langConfig.noLabel}
-              </button>
-            </div>
-          </div>
-        ) : showQuickActions ? (
-          /* EXISTING 8. GUARDRAIL QUICK ACTIONS CARD (2 consecutive failures) */
-          <div className="quick-actions-card">
-            <div className="quick-actions-heading">{langConfig.pleaseTapOne}</div>
-            <button
-              className="quick-action-btn"
-              onClick={async () => {
-                clearPromptTimers();
-                setShowQuickActions(false);
-                setConsecutiveFailures(0);
-                const result = await findMemory(langConfig.defaultKeysItem, 'keys');
-                if (result.matches.length > 0) {
-                  playRecallAudio(result.matches[0]);
-                } else {
-                  speakAssistant(langConfig.notFoundMemory);
-                }
-              }}
-            >
-              🔑 {langConfig.quickKeysPrompt}
-            </button>
-            <button
-              className="quick-action-btn"
-              onClick={() => {
-                clearPromptTimers();
-                setShowQuickActions(false);
-                setConsecutiveFailures(0);
-                const bhajan = getBhajanForLanguage(language);
-                setActiveMusic(bhajan);
-                speakAssistant(langConfig.playingBhajanTemplate(bhajan.title, bhajan.artist));
-              }}
-            >
-              🎵 {langConfig.quickMusicPrompt}
-            </button>
-            <button
-              className="quick-action-btn"
-              onClick={() => {
-                clearPromptTimers();
-                setShowQuickActions(false);
-                setConsecutiveFailures(0);
-                runScamCheck(activeMessage);
-              }}
-            >
-              🛡️ {langConfig.quickScamPrompt}
-            </button>
-          </div>
-        ) : (
-          /* STANDARD CLEAN ASSISTANT CARD */
-          <div
-            className={`card-elevated ${
-              appState === 'speaking'
-                ? 'card-speaking'
-                : appState === 'listening'
-                ? 'card-listening'
-                : ''
-            }`}
-          >
-            <div className="assistant-text-large">
-              {appState === 'listening' ? langConfig.listeningSpeakNow : assistantText}
-            </div>
-            {appState !== 'listening' && liveTranscript && (
-              <div className="live-transcript-box">“{liveTranscript}”</div>
-            )}
-            {appState === 'listening' && !cloudVoiceReady && liveTranscript && (
-              <div className="live-transcript-box">“{liveTranscript}”</div>
-            )}
-          </div>
-        )}
-
-        {/* 7-Bar Waveform */}
-        {appState === 'listening' && (
-          <div className="waveform-container" aria-label="Audio waveform">
-            {[0, 1, 2, 3, 4, 5, 6].map((i) => {
-              const factor = Math.sin(((i + 1) / 8) * Math.PI);
-              const height = Math.max(
-                8,
-                Math.min(48, Math.round(factor * 44 * (audioLevel * 1.8 + 0.15)))
-              );
-              return (
-                <div
-                  key={i}
-                  className="waveform-bar"
-                  style={{ height: `${height}px` }}
+            {appState === 'thinking' && (
+              <svg className="acoustic-think-svg" viewBox="0 0 158 158" aria-hidden="true">
+                <circle
+                  cx="79"
+                  cy="79"
+                  r="77"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeDasharray="110 374"
                 />
-              );
-            })}
-          </div>
-        )}
-
-        {/* 176px Circular Mic Button with Label Cleanly BELOW */}
-        <div className="mic-button-wrapper">
-          <button
-            className={`main-mic-btn mic-${appState}`}
-            onClick={handleMicTap}
-            aria-label={
-              appState === 'listening'
-                ? langConfig.stopLabel
-                : appState === 'speaking'
-                ? langConfig.interruptLabel
-                : langConfig.tapToSpeak
-            }
-          >
-            {appState === 'listening' ? (
-              <svg
-                className="mic-icon-svg"
-                viewBox="0 0 24 24"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <rect x="6" y="6" width="12" height="12" rx="2.5" />
-              </svg>
-            ) : (
-              <svg
-                className="mic-icon-svg"
-                viewBox="0 0 24 24"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z" />
-                <path d="M17 11c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z" />
               </svg>
             )}
-          </button>
+            {appState === 'speaking' && <span className="acoustic-speak-ring" aria-hidden="true" />}
+
+            <button
+              type="button"
+              className={`main-mic-btn mic-${appState}`}
+              onClick={handleMicTap}
+              aria-label={
+                appState === 'listening'
+                  ? langConfig.stopLabel
+                  : appState === 'speaking'
+                  ? langConfig.interruptLabel
+                  : langConfig.tapToSpeak
+              }
+            >
+              {appState === 'listening' ? (
+                <svg
+                  className="mic-wave-svg"
+                  width="42"
+                  height="42"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  {[
+                    { x: 5, factor: 0.7 },
+                    { x: 10.5, factor: 1.0 },
+                    { x: 16, factor: 0.75 }
+                  ].map((bar, idx) => {
+                    const h = Math.max(
+                      6,
+                      Math.min(18, Math.round(6 + bar.factor * 12 * (audioLevel * 1.8 + 0.25)))
+                    );
+                    const y = Math.round(12 - h / 2);
+                    return <rect key={idx} x={bar.x} y={y} width="3" height={h} rx="1.5" />;
+                  })}
+                </svg>
+              ) : appState === 'speaking' ? (
+                <SvgSpeaker size={42} />
+              ) : (
+                <svg
+                  width="42"
+                  height="42"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="9" y="2" width="6" height="12" rx="3" fill="currentColor" />
+                  <path d="M5 10a7 7 0 0 0 14 0" />
+                  <line x1="12" y1="19" x2="12" y2="22" />
+                </svg>
+              )}
+            </button>
+          </div>
           <span className="mic-bottom-label">
             {appState === 'listening'
               ? langConfig.stopLabel
               : appState === 'speaking'
               ? langConfig.interruptLabel
+              : appState === 'thinking'
+              ? langConfig.oneMoment
               : langConfig.tapToSpeak}
           </span>
-          {appState === 'speaking' && (
-            <div className="barge-in-hint">Tap mic to speak immediately</div>
-          )}
         </div>
 
-        {/* 3 Clean Spoken Hint Pills in Idle State */}
+        {/* HIDDEN-BY-DEFAULT COLLAPSIBLE PROMPT HINTS */}
         {appState === 'idle' && !hasAnyActiveCard && (
-          <div className="hints-container">
-            <div className="hint-title">{langConfig.trySayingLabel}</div>
-            {langConfig.hintExamples.map((hint, idx) => (
-              <div key={idx} className="hint-item">
-                “{hint}”
+          <div className="hints-collapsible-wrap">
+            <button
+              type="button"
+              className="hints-toggle-pill"
+              onClick={() => setShowHintsDrawer((prev) => !prev)}
+              aria-expanded={showHintsDrawer}
+            >
+              <SvgBulb size={15} />
+              <span>{langConfig.whatCanIAskLabel}</span>
+              <svg
+                className={`hints-chevron ${showHintsDrawer ? 'is-open' : ''}`}
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+
+            {showHintsDrawer && (
+              <div className="hints-drawer-list">
+                {langConfig.hintExamples.slice(0, 3).map((hint, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    className="hint-prompt-card"
+                    onClick={() => void handleRunHintPrompt(hint, idx)}
+                  >
+                    <span className="hint-prompt-icon" aria-hidden="true">
+                      {idx === 0 ? (
+                        <SvgKey size={17} />
+                      ) : idx === 1 ? (
+                        <SvgPill size={17} />
+                      ) : (
+                        <SvgShield size={17} />
+                      )}
+                    </span>
+                    <span className="hint-prompt-text">“{hint}”</span>
+                    <span className="hint-prompt-icon" aria-hidden="true">
+                      <SvgChevronRight size={16} />
+                    </span>
+                  </button>
+                ))}
               </div>
-            ))}
+            )}
           </div>
         )}
       </main>
 
-      {/* FEATURE 3: CALM HIGH-CONTRAST SOS SCREEN */}
+      {/* FEATURE 3: CALM HIGH-CLARITY SOS OVERLAY */}
       {sosActive && (
         <div className="sos-overlay" role="dialog" aria-label={langConfig.sosTitle}>
           <div className="sos-card">
-            <div className="sos-header-strip">
-              🚨 {langConfig.sosTitle} · {langConfig.sosCalmBadge}
-            </div>
             <div className="sos-body">
+              <div className="sos-breath-stage" aria-hidden="true">
+                <div className="sos-breath-anchor">
+                  <SvgHeart size={32} />
+                </div>
+              </div>
+              <div className="eyebrow-pill eyebrow-danger">
+                <SvgCheck size={14} />
+                <span>{langConfig.priyaNotifiedLabel}</span>
+              </div>
+              <h2 className="sos-title-main">{langConfig.sosTitle}</h2>
               <p className="sos-reassurance-text">{langConfig.sosReassurance}</p>
               {sosCallBanner && <div className="sos-call-banner">{sosCallBanner}</div>}
-              <a
-                href={`tel:${DEMO_CONTACTS[0].phone}`}
-                className="giant-button btn-yes sos-giant-btn"
-                onClick={() => {
-                  setSosCallBanner(
-                    `${DEMO_CONTACTS[0].name} (${DEMO_CONTACTS[0].phone}) — ${langConfig.callingTemplate(
-                      DEMO_CONTACTS[0].name
-                    )}`
-                  );
-                }}
-              >
-                📞 {langConfig.callPriyaNowLabel}
-              </a>
-              <a
-                href="tel:108"
-                className="giant-button btn-no sos-giant-btn"
-                onClick={() => {
-                  setSosCallBanner(`108 — ${langConfig.call108Label}`);
-                }}
-              >
-                🚑 {langConfig.call108Label}
-              </a>
+
+              <div className="confirm-buttons-stack">
+                <a
+                  href={`tel:${DEMO_CONTACTS[0].phone}`}
+                  className="giant-button btn-no"
+                  style={{ minHeight: '60px' }}
+                  onClick={() => {
+                    setSosCallBanner(
+                      `${DEMO_CONTACTS[0].name} (${DEMO_CONTACTS[0].phone}) — ${langConfig.callingTemplate(
+                        DEMO_CONTACTS[0].name
+                      )}`
+                    );
+                  }}
+                >
+                  <SvgPhone size={20} />
+                  <span>{langConfig.callPriyaNowLabel}</span>
+                </a>
+                <a
+                  href="tel:108"
+                  className="giant-button btn-outline-danger"
+                  style={{ minHeight: '58px' }}
+                  onClick={() => {
+                    setSosCallBanner(`108 — ${langConfig.call108Label}`);
+                  }}
+                >
+                  <SvgAlert size={20} />
+                  <span>{langConfig.call108Label}</span>
+                </a>
+                <button
+                  type="button"
+                  className="giant-button btn-secondary"
+                  style={{ minHeight: '54px' }}
+                  onClick={() => {
+                    clearPromptTimers();
+                    clearSnoozeTimer();
+                    stopSpeaking();
+                    setSosActive(false);
+                    setSosCallBanner(null);
+                    pushFamilyAlert({
+                      id: 'alert_sos_ok_' + Date.now(),
+                      timestamp: new Date().toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      }),
+                      severity: 'MED_TAKEN',
+                      messagePreview: langConfig.cancelSosLabel,
+                      note: 'Maa marked herself okay'
+                    });
+                    speakAssistant(langConfig.sosCancelledReply);
+                  }}
+                >
+                  <SvgCheck size={18} />
+                  <span>{langConfig.cancelSosLabel}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PROACTIVE ZERO-RECALL VOICE CHECK-IN OVERLAY */}
+      {proactiveCheckIn && !sosActive && (
+        <div
+          className="proactive-overlay"
+          role="dialog"
+          aria-label={proactiveCheckIn.eyebrow}
+          onClick={() => {
+            clearPromptTimers();
+            stopSpeaking();
+            setProactiveCheckIn(null);
+            startListeningSession();
+          }}
+        >
+          <div className="proactive-card" onClick={(e) => e.stopPropagation()}>
+            <div className="proactive-breath-stage" aria-hidden="true">
+              <span className="proactive-breath-ring" />
+              <span className="proactive-breath-core">
+                <SvgPhone size={24} />
+              </span>
+            </div>
+
+            <div className="eyebrow-pill eyebrow-accent" style={{ alignSelf: 'center' }}>
+              <span>{proactiveCheckIn.eyebrow}</span>
+            </div>
+
+            <p className="proactive-prompt-serif">{proactiveCheckIn.promptText}</p>
+
+            <div className="confirm-buttons-stack">
               <button
                 type="button"
-                className="giant-button btn-secondary sos-giant-btn"
+                className="giant-button btn-primary proactive-btn-reply"
                 onClick={() => {
                   clearPromptTimers();
-                  clearSnoozeTimer();
                   stopSpeaking();
-                  setSosActive(false);
-                  setSosCallBanner(null);
+                  setProactiveCheckIn(null);
+                  startListeningSession();
+                }}
+              >
+                <span>
+                  {language === 'hi-IN'
+                    ? 'बोलकर जवाब दें'
+                    : language === 'or-IN'
+                    ? 'କହିକି ଉତ୍ତର ଦିଅନ୍ତୁ'
+                    : language === 'te-IN'
+                    ? 'మాట్లాడి సమాధానం చెప్పండి'
+                    : language === 'ml-IN'
+                    ? 'സംസാരിച്ച് മറുപടി പറയൂ'
+                    : language === 'ta-IN'
+                    ? 'பேசி பதிலளிக்கவும்'
+                    : language === 'bn-IN'
+                    ? 'কথা বলে উত্তর দিন'
+                    : language === 'mr-IN'
+                    ? 'बोलून उत्तर द्या'
+                    : 'Tap to Reply by Voice'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="giant-button btn-secondary proactive-btn-okay"
+                onClick={() => {
+                  clearPromptTimers();
+                  stopSpeaking();
+                  playSuccessChime();
                   pushFamilyAlert({
-                    id: 'alert_sos_ok_' + Date.now(),
+                    id: 'alert_checkin_' + Date.now(),
                     timestamp: new Date().toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit'
                     }),
                     severity: 'MED_TAKEN',
-                    messagePreview: langConfig.cancelSosLabel,
-                    note: 'Maa marked herself okay'
+                    messagePreview: proactiveCheckIn.eyebrow,
+                    note: 'Maa responded to your gentle check-in • All okay'
                   });
-                  speakAssistant(langConfig.sosCancelledReply);
+                  setProactiveCheckIn(null);
                 }}
               >
-                ✓ {langConfig.cancelSosLabel}
+                <SvgCheck size={18} />
+                <span>
+                  {language === 'hi-IN'
+                    ? '✓ ठीक है / मैं ठीक हूँ'
+                    : language === 'or-IN'
+                    ? '✓ ହୋଇଗଲା / ମୁଁ ଠିକ୍ ଅଛି'
+                    : language === 'te-IN'
+                    ? '✓ సరే / నేను బాగున్నాను'
+                    : language === 'ml-IN'
+                    ? '✓ ശരി / എനിക്ക് സുഖമാണ്'
+                    : language === 'ta-IN'
+                    ? '✓ சரி / நான் நலமாக இருக்கிறேன்'
+                    : language === 'bn-IN'
+                    ? '✓ ঠিক আছে / আমি ভালো আছি'
+                    : language === 'mr-IN'
+                    ? '✓ झाले / मी ठीक आहे'
+                    : "✓ Done / I'm Okay"}
+                </span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* MOTHER-TONGUE SCAM CHECK FULL-SCREEN RESULT OVERLAY */}
+      {/* MOTHER-TONGUE SCAM SHIELD CLEAN CARD MODAL OVERLAY */}
       {scamResult && (
-        <div className={`scam-overlay scam-bg-${scamResult.verdict.toLowerCase()}`}>
-          <div className="scam-icon-badge">
-            {scamResult.verdict === 'SCAM'
-              ? '🚨'
-              : scamResult.verdict === 'SUSPICIOUS'
-              ? '⚠️'
-              : '✅'}
-          </div>
-          <h2 className="scam-title">
-            {scamResult.verdict === 'SCAM'
-              ? langConfig.scamDetectedTitle
-              : scamResult.verdict === 'SUSPICIOUS'
-              ? langConfig.suspiciousTitle
-              : langConfig.safeTitle}
-          </h2>
-          {scamResult.scamType && (
-            <div className="scam-type-badge">
-              {scamResult.scamType}
-              {typeof scamResult.riskScore === 'number' && scamResult.verdict !== 'SAFE'
-                ? ` (${scamResult.riskScore}%)`
-                : ''}
+        <div className="scam-overlay" role="dialog" aria-label={langConfig.scamDetectedTitle}>
+          <div className="scam-modal-card">
+            <div
+              className={`scam-modal-header verdict-${scamResult.verdict.toLowerCase()}`}
+            >
+              <SvgShield size={28} />
+              <h2 className="scam-title">
+                {scamResult.verdict === 'SCAM'
+                  ? langConfig.scamDetectedTitle
+                  : scamResult.verdict === 'SUSPICIOUS'
+                  ? langConfig.suspiciousTitle
+                  : langConfig.safeTitle}
+              </h2>
+              {scamResult.scamType && (
+                <div className="scam-type-badge">
+                  {scamResult.scamType}
+                  {typeof scamResult.riskScore === 'number' && scamResult.verdict !== 'SAFE'
+                    ? ` · ${scamResult.riskScore}%`
+                    : ''}
+                </div>
+              )}
             </div>
-          )}
-          <div className="scam-spoken-box">{scamResult.spokenReply}</div>
-          {scamResult.redFlags && scamResult.redFlags.length > 0 && (
-            <div className="scam-flags-list">
-              {scamResult.redFlags.map((flag, i) => (
-                <span key={i} className="scam-flag-pill">
-                  ⚑ {flag}
+            <div className="scam-modal-body">
+              {scamResult.redFlags && scamResult.redFlags.length > 0 && (
+                <div className="scam-flags-list">
+                  {scamResult.redFlags.map((flag, i) => (
+                    <span key={i} className="scam-flag-pill">
+                      <SvgAlert size={14} />
+                      <span>{flag}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <p className="scam-spoken-copy">{scamResult.spokenReply}</p>
+              <p className="scam-reason">
+                <strong>{langConfig.whyLabel}</strong> {scamResult.reason}
+              </p>
+              <div className="scam-quote-box">
+                <span className="scam-quote-sender">
+                  {langConfig.senderLabel} {scamResult.message.sender}
                 </span>
-              ))}
+                <span>“{scamResult.message.text}”</span>
+              </div>
+              {scamResult.verdict !== 'SAFE' && (
+                <div className="scam-priya-row">
+                  <SvgCheck size={15} />
+                  <span>{langConfig.alertSentPriyaNote}</span>
+                </div>
+              )}
+              <button
+                type="button"
+                className="btn-dismiss-scam"
+                onClick={() => {
+                  clearPromptTimers();
+                  clearSnoozeTimer();
+                  stopSpeaking();
+                  setScamResult(null);
+                }}
+              >
+                {langConfig.doneBackLabel}
+              </button>
             </div>
-          )}
-          <p className="scam-reason">
-            <strong>{langConfig.whyLabel}</strong> {scamResult.reason}
-          </p>
-          <div style={{ fontSize: '15px', opacity: 0.92, marginBottom: '20px' }}>
-            {langConfig.senderLabel} {scamResult.message.sender}
-            {scamResult.verdict === 'SCAM' && ` • 🔔 ${langConfig.alertSentPriyaNote}`}
           </div>
-          <button
-            type="button"
-            className="btn-dismiss-scam"
-            onClick={() => {
-              clearPromptTimers();
-              clearSnoozeTimer();
-              stopSpeaking();
-              setScamResult(null);
-            }}
-          >
-            {langConfig.doneBackLabel}
-          </button>
         </div>
       )}
 
-      {/* FLOATING BOTTOM 3-TAB DOCK */}
-      <div className="bottom-dock-wrapper">
-        <nav className="bottom-dock" aria-label="Caregiver and sample drawers">
-          <button
-            type="button"
-            className={`dock-tab-btn ${showPriyaDrawer ? 'tab-active' : ''}`}
-            onClick={() => {
-              clearPromptTimers();
-              const next = !showPriyaDrawer;
-              setShowPriyaDrawer(next);
-              setShowInboxDrawer(false);
-              setShowDocsDrawer(false);
-              if (next) {
-                setUnreadAlerts(0);
-                setHasUrgentUnread(false);
-              }
-            }}
-          >
+      {/* DOCKED BOTTOM 3-TAB BAR */}
+      <nav className="bottom-dock" aria-label="Caregiver and sample drawers">
+        <button
+          type="button"
+          className={`dock-tab-btn ${showPriyaDrawer ? 'tab-active' : ''}`}
+          onClick={() => {
+            clearPromptTimers();
+            const next = !showPriyaDrawer;
+            setShowPriyaDrawer(next);
+            setShowInboxDrawer(false);
+            setShowDocsDrawer(false);
+            if (next) {
+              setUnreadAlerts(0);
+              setHasUrgentUnread(false);
+            }
+          }}
+        >
+          <span className="dock-icon-wrap">
             <svg
-              className="dock-tab-icon"
-              width="16"
-              height="16"
+              width="20"
+              height="20"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.9"
+              strokeWidth="1.75"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
@@ -3176,63 +4460,65 @@ export const App: React.FC = () => {
               <rect x="6" y="2" width="12" height="20" rx="3" />
               <line x1="12" y1="18" x2="12.01" y2="18" />
             </svg>
-            <span>Priya's Phone</span>
             {unreadAlerts > 0 && (
               <span
-                className={`tab-badge ${
-                  hasUrgentUnread && !showPriyaDrawer ? 'badge-urgent-pulse' : ''
+                className={`dock-unread-badge ${
+                  hasUrgentUnread && !showPriyaDrawer ? 'is-urgent' : ''
                 }`}
               >
                 {unreadAlerts}
               </span>
             )}
-          </button>
+          </span>
+          <span>Priya's Phone</span>
+        </button>
 
-          <button
-            type="button"
-            className={`dock-tab-btn ${showInboxDrawer ? 'tab-active' : ''}`}
-            onClick={() => {
-              clearPromptTimers();
-              setShowInboxDrawer((p) => !p);
-              setShowPriyaDrawer(false);
-              setShowDocsDrawer(false);
-            }}
-          >
+        <button
+          type="button"
+          className={`dock-tab-btn ${showInboxDrawer ? 'tab-active' : ''}`}
+          onClick={() => {
+            clearPromptTimers();
+            setShowInboxDrawer((p) => !p);
+            setShowPriyaDrawer(false);
+            setShowDocsDrawer(false);
+          }}
+        >
+          <span className="dock-icon-wrap">
             <svg
-              className="dock-tab-icon"
-              width="16"
-              height="16"
+              width="20"
+              height="20"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.9"
+              strokeWidth="1.75"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
             >
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
-            <span>Test Inbox</span>
-          </button>
+          </span>
+          <span>Test Inbox</span>
+        </button>
 
-          <button
-            type="button"
-            className={`dock-tab-btn ${showDocsDrawer ? 'tab-active' : ''}`}
-            onClick={() => {
-              clearPromptTimers();
-              setShowDocsDrawer((p) => !p);
-              setShowPriyaDrawer(false);
-              setShowInboxDrawer(false);
-            }}
-          >
+        <button
+          type="button"
+          className={`dock-tab-btn ${showDocsDrawer ? 'tab-active' : ''}`}
+          onClick={() => {
+            clearPromptTimers();
+            setShowDocsDrawer((p) => !p);
+            setShowPriyaDrawer(false);
+            setShowInboxDrawer(false);
+          }}
+        >
+          <span className="dock-icon-wrap">
             <svg
-              className="dock-tab-icon"
-              width="16"
-              height="16"
+              width="20"
+              height="20"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.9"
+              strokeWidth="1.75"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
@@ -3242,10 +4528,10 @@ export const App: React.FC = () => {
               <line x1="8" y1="13" x2="16" y2="13" />
               <line x1="8" y1="17" x2="13" y2="17" />
             </svg>
-            <span>Demo Docs</span>
-          </button>
-        </nav>
-      </div>
+          </span>
+          <span>Demo Docs</span>
+        </button>
+      </nav>
 
       {/* COLLAPSIBLE BOTTOM DRAWERS */}
       <CaregiverDrawers
@@ -3266,6 +4552,7 @@ export const App: React.FC = () => {
           );
         }}
         onSendPriyaReminder={handleSendPriyaReminder}
+        onSendCustomReminder={handleSendCustomPriyaReminder}
         activeMessage={activeMessage}
         onSelectInboxMessage={(msg) => {
           clearPromptTimers();
@@ -3281,15 +4568,17 @@ export const App: React.FC = () => {
         onSendWaterReminderNow={() => {
           void triggerWaterReminderCard(true);
         }}
+        onTriggerProactiveCheckIn={handleTriggerProactiveCheckIn}
+        onSignOut={handleSignOut}
         takePhotoLabel={langConfig.takePhotoLabel}
         showDocTitle={langConfig.showDocTitle}
       />
 
-      {/* FIRST-LAUNCH & SETTINGS 7-LANGUAGE PICKER MODAL */}
+      {/* FIRST-LAUNCH & SETTINGS 8-LANGUAGE PICKER MODAL */}
       {showLanguageOverlay && (
         <div className="overlay-backdrop">
           <div className="language-overlay-card">
-            <h2 className="overlay-title">Smriti — Choose your language</h2>
+            <h2 className="overlay-title">Tarang — Choose your language</h2>
             <div className="language-grid">
               {(Object.keys(LANGUAGES) as LanguageCode[]).map((code) => {
                 const item = LANGUAGES[code];
@@ -3306,6 +4595,8 @@ export const App: React.FC = () => {
               })}
             </div>
           </div>
+        </div>
+      )}
         </div>
       )}
     </div>

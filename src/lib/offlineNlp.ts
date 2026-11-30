@@ -7,6 +7,11 @@ import {
   SYNONYM_MAP
 } from './memoryDb';
 import { LOCALIZED_ITEM_NAMES } from '../data/demoData';
+import {
+  CLIENT_MUSIC_ANYTHING_REGEX,
+  CLIENT_MUSIC_GENERIC_REGEX,
+  resolveClientMusicTurn
+} from './musicIntent';
 
 const LANGUAGE_SWITCH_MAP: Record<string, LanguageCode> = {
   hindi: 'hi-IN',
@@ -142,7 +147,11 @@ const WATER_CHECK_CUE_REGEX =
 const WATER_LOG_CUE_REGEX =
   /\b(drank|just drank|had water|had a glass|drink water|log water|pi liya|pi li|piya|pi rahi|pi raha|piyli|piili|kudichen|kudichuten|taaganu|taagenu|kheyechi|khelam|pilo|pyalo|pyayle|kudichu)\b|पी लिया|पी ली|पिया|ପିଇଲି|ପିଇସାରିଲି|ପିଇଛି|କୁଡ଼ିଚୁ|കുടിച്ചു|കഴിച്ചു|குடித்தேன்|குடித்துவிட்டேன்|తాగాను|తాగేసాను|খেয়েছি|খেলাম|प्यायलो|प्यायले|पिलो/i;
 
-export function classifyOffline(transcript: string, language: LanguageCode): ClassificationResult {
+export function classifyOffline(
+  transcript: string,
+  language: LanguageCode,
+  awaitingMusicChoice = false
+): ClassificationResult {
   const trimmed = transcript.trim();
   const lower = trimmed.toLowerCase();
   const langConfig = LANGUAGES[language] || LANGUAGES['hi-IN'];
@@ -150,7 +159,7 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
 
   // 1. SOS Emergency (Highest Priority across all 7 languages + dialects)
   if (
-    /help me|i fell|fell down|feeling dizzy|dizzy|chakkar|chest pain|seene mein dard|tabiyat kharab|emergency|\bsos\b|bachao|madad|call ambulance|gir gaya|gir gayi|hum gir gaye|gira|गिर गया|गिर गई|चक्कर|मदद|बचाओ|सीने में दर्द|ମୋତେ ଭଲ ଲାଗୁନି|ଭଲ ନାଇଁ|ମୁଣ୍ଡ ବୁଲାଉଛି|ପଡ଼ିଗଲି|ସାହାଯ୍ୟ|mote bhala laguni|bhala laguni|bhal nai|bhal nai lagbar|munda bulauchi|padigali|തല കറങ്ങുന്നു|ഞാൻ വീണു|വീണു|സഹായിക്കൂ|വയ്യ|thala karangunnu|veenu|vayya|vayyathe|thalai suthuthu|vizhundhuten|udambu sari illa|தலை சுற்றுகிறது|கீழே விழுந்தேன்|உதவி|kalla tiruguthondi|thala tirugutondi|padi poyanu|padipoyanu|సహాయం|matha ghurche|matha ghurchhe|bhalo lagteche na|পড়ে গেছি|সাহায্য|chakkar yete|madat kara|पडलो|मदत करा/i.test(
+    /help me|i fell|fell down|feeling dizzy|dizzy|chakkar|chest pain|chest tightness|breathless|short of breath|high bp|low sugar|sugar low|bp high|seene mein dard|saans phool|tabiyat kharab|emergency|\bsos\b|bachao|madad|call ambulance|call priya|priya ko phone|gir gaya|gir gayi|hum gir gaye|gira|गिर गया|गिर गई|चक्कर|चक्कर आ रहा|मदद|बचाओ|सीने में दर्द|सांस फूल रही|तबीयत खराब|प्रिया को फोन|ମୋତେ ଭଲ ଲାଗୁନି|ଭଲ ନାଇଁ|ମୁଣ୍ଡ ବୁଲାଉଛି|ଛାତିରେ ଯନ୍ତ୍ରଣା|ପଡ଼ିଗଲି|ନିଶ୍ୱାସ ନେବାରେ କଷ୍ଟ|ଦେହ ଖରାପ|ପ୍ରିୟାକୁ ଫୋନ୍ କର|ସାହାଯ୍ୟ|mote bhala laguni|bhala laguni|bhal nai|bhal nai lagbar|munda bulauchi|padigali|തല കറങ്ങുന്നു|നെഞ്ചുവേദന|ഞാൻ വീണു|വീണുപോയി|വീണു|ശ്വാസം മുട്ടുന്നു|സഹായിക്കൂ|വയ്യ|പ്രിയയെ വിളിക്കൂ|thala karangunnu|veenu|vayya|vayyathe|thalai suthuthu|vizhundhuten|vizhunduvitten|udambu sari illa|தலை சுற்றுகிறது|நெஞ்சு வலி|கீழே விழுந்தேன்|விழுந்துவிட்டேன்|மூச்சு திணறுகிறது|உடம்பு சரியில்லை|பிரியாவை கூப்பிடு|உதவி|kalla tiruguthondi|thala tirugutondi|padi poyanu|padipoyanu|కళ్ళు తిరుగుతున్నాయి|ఛాతీలో నొప్పి|పడిపోయాను|ఊపిరి ఆడటం లేదు|ఒంట్లో బాగోలేదు|ప్రియాకు ఫోన్ చెయ్|సహాయం|matha ghurche|matha ghurchhe|bhalo lagteche na|মাথা ঘুরছে|বুকে ব্যথা|পড়ে গেছি|শ্বাসকষ্ট হচ্ছে|শরীর খারাপ|প্রিয়াকে ফোন করো|সাহায্য|chakkar yete|madat kara|पडलो|पडले|चक्कर येतेय|छातीत दुखतंय|श्वास घ्यायला त्रास|बरं वाटत नाही|प्रियाला फोन कर|मदत करा/i.test(
       lower
     )
   ) {
@@ -240,9 +249,33 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
     };
   }
 
+  // 2B. Voice Theme Switching (Dark / Light mode across all 7 languages)
+  const isDarkThemeCmd =
+    /\b(dark|night)\s*(mode|theme|screen)\b|(switch|turn|put|set|change|enable).{0,18}\b(dark|night)\b|डार्क\s*मोड|नाइट\s*मोड|ଡାର୍କ\s*ମୋଡ୍|ରାତି\s*ମୋଡ୍|ഡാർക്ക്\s*മോഡ്|രാത്രി\s*മോഡ്|ടാർക്ക്|டார்க்\s*மோட்|డార్క్\s*మోడ్|ডার্ক\s*মোড|डार्क\s*थीम/i.test(
+      lower
+    );
+  const isLightThemeCmd =
+    /\b(light|day|bright)\s*(mode|theme|screen)\b|(switch|turn|put|set|change|enable).{0,18}\b(light|day)\b|लाइट\s*मोड|डे\s*मोड|ଲାଇଟ୍\s*ମୋଡ୍|ଦିନ\s*ମୋଡ୍|ലൈറ്റ്\s*മോഡ്|ഡേ\s*മോഡ്|லைட்\s*மோட்|లైట్\s*మోడ్|লাইট\s*মোড|लाईट\s*मोड/i.test(
+      lower
+    );
+  if (isDarkThemeCmd || isLightThemeCmd) {
+    const targetTheme = isDarkThemeCmd ? 'dark' : 'light';
+    return {
+      intent: 'switch_theme',
+      slots: { targetTheme },
+      confidence: 0.95,
+      language,
+      reply: isDarkThemeCmd ? langConfig.darkThemeConfirmed : langConfig.lightThemeConfirmed,
+      engine: 'offline',
+      sttEngine: 'offline',
+      keyConfigured: false,
+      transcript: trimmed
+    };
+  }
+
   // 3. Daily Recap
   if (
-    /what did i tell you today|today summary|today's summary|daily recap|aaj kya kya|aaj ka hisaab|aaj maine|आज क्या|ଆଜି କଣ କଣ|ഇന്ന് എന്തൊക്കെ|ഇന്നത്തെ|இன்று என்ன|ఈ రోజు ఏమి|আজ কী কী|आज काय काय/i.test(
+    /what did i tell you today|what did i do today|today summary|today's summary|daily recap|aaj kya kya|aaj ka hisaab|aaj maine|आज का हिसाब|आज क्या|ଆଜିର ହିସାବ|ଆଜି କଣ କଣ|ଆଜି କ'ଣ|ഇന്നത്തെ വിവരങ്ങൾ|ഇന്ന് എന്തൊക്കെ|ഇന്നത്തെ|இன்றைய விவரம்|இன்று என்ன|ఈరోజు వివరాలు|ఈ రోజు ఏమి|আজকের হিসাব|আজ কী কী|আজকে|आजचा तपशील|आज काय काय/i.test(
       lower
     )
   ) {
@@ -363,9 +396,62 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
     }
   }
 
+  // 6B. Bedtime Multi-Medicine Schedule (HIGHEST priority within medicine intents)
+  //     Detects: "I am going to sleep, what medicines should I take?" in all 7 languages
+  const BEDTIME_RE =
+    /\b(sleep|sleeping|going to sleep|go to sleep|going to bed|bedtime|at night|before bed|before sleeping|before i sleep|at bedtime|night time|goodnight|good night)\b|सोने|सो जाना|सोना|रात को|रात में|नींद|सोने जा|सोने से पहले|शयनकाल|ଶୋଇବ|ଶୋଇବାକୁ|ରାତ|ନିଦ|ଶୟନ|ଶୋଇ|ରାତ୍ରି|ഉറങ്ങ|ഉറങ്ങാൻ|ഉറക്കം|രാത്രി|ഉറങ്ങുക|കിടക്ക|ഉറക്കത്തിന്|தூங்க|தூக்கம்|இரவு|படுக்கை|தூக்கத்திற்கு|தூங்குவதற்கு|படுக்கச்|పడుకో|పడుకోబోతున్నాను|రాత్రి|నిద్ర|పడుకునే|నిద్రపోతు|ఆ రాత్రి|ঘুমাতে|ঘুম|রাতে|ঘুমাতে যাচ্ছি|রাত্রে|শুতে|झोप|झोपायला|रात्री|झोपण्यापूर्वी|रात्रीचे|झोपताना/i;
+
+  const MEDICINE_CODE_MIX_RE =
+    /\b(medicine|medicines|med|meds|pill|pills|tablet|tablets|capsule|capsules|dose|dosage|dawai|dawa|goli|goliyan|marunthu|maathirai|mandu|matra|oushadh|aushadh|ausadha|oshudh|aushadhi|gulika|marunnu|batika|goliya|davai|tab|tabs)\b|दवाई|दवा|गोली|गोलियाँ|टैबलेट|मेडिसिन|कैप्सूल|डोज़|औषधि|ଔଷଧ|ବଟିକା|ଟାବଲେଟ୍|ଟାବଲେଟ|ମେଡ଼ିସିନ୍|ମେଡ଼ିସିନ|ମେଡ|ଡୋଜ୍|ପିଲ୍|ମରୁନ|ମରୁନ୍|മരുന്ന്|ഗുളിക|ടാബ്‌ലെറ്റ്|ടാബ്ലറ്റ്|മെഡിസിൻ|മെഡിസിന്|ഡോസ്|மருந்து|மாத்திரை|டேப்லெட்|டேப்லட்|மெடிசின்|மெடிசன்|கேப்சூல்|மருந்துகள்|మందు|మాత్ర|మాత్రలు|టాబ్లెట్|మెడిసిన్|మెడిసన్|డోస్|ఔషధం|ওষুধ|বড়ি|ট্যাবলেট|মেডিসিন|মেডিসন|ক্যাপসুল|ডোজ|ওষুধপত্র|औषध|गोळी|गोळ्या|टॅबलेट|मेडिसिन|कॅप्सुल|डोज/i;
+
+  const ALL_MED_RE =
+    /\b(what all|which all|all my|all the|all medicines|all tablets|all pills|how many medicines|how many tablets|what medicines|which medicines|which tablets|what pills|everything i need|all my meds|my medicines|my tablets|my pills)\b|सभी|सारी|सारे दवाई|कौन कौन सी|कौन सी दवाई|कौन सी गोली|सब दवाई|सब गोली|सब गोलियाँ|ସବୁ|ସବୁ ଔଷଧ|ସବୁ ଟାବଲେଟ୍|କେଉଁ ଔଷଧ|எல்லா|எல்லா மருந்து|எல்லா மாத்திரை|எந்த மருந்து|எல்லாமே|అన్ని|అన్ని మందులు|అన్ని మాత్రలు|ఏ ఏ మందులు|ఏమేమి|সব|সব ওষుধ|কোন কোন ওষুধ|সব মেডিসিন|सर्व|सर्व गोळ्या|सगळ्या|सर्व औषधे|ഏതൊക്കെ|ഏതൊക്കെ മരുന്ന്/i;
+
+  const hasBedtime = BEDTIME_RE.test(lower);
+  const hasCodeMixMed = MEDICINE_CODE_MIX_RE.test(trimmed);
+  const hasAllMed = ALL_MED_RE.test(lower);
+
+  // Bedtime + any medicine word → all_medicines / bedtime schedule
+  if (hasBedtime && (hasCodeMixMed || isScheduleQuestion)) {
+    return {
+      intent: 'check_medicine',
+      slots: {
+        medicineKey: 'all_medicines',
+        askingSchedule: true,
+        queryMode: 'bedtime'
+      },
+      confidence: 0.97,
+      language,
+      reply: '',
+      engine: 'offline',
+      sttEngine: 'offline',
+      keyConfigured: false,
+      transcript: trimmed
+    };
+  }
+
+  // "What all medicines / which medicines" question → all_medicines overview
+  if ((hasAllMed && hasCodeMixMed) || (hasAllMed && isScheduleQuestion)) {
+    return {
+      intent: 'check_medicine',
+      slots: {
+        medicineKey: 'all_medicines',
+        askingSchedule: true,
+        queryMode: 'all_today'
+      },
+      confidence: 0.95,
+      language,
+      reply: '',
+      engine: 'offline',
+      sttEngine: 'offline',
+      keyConfigured: false,
+      transcript: trimmed
+    };
+  }
+
   // 7. Medicine Guardian across colloquial dialects (strictly above check_scam)
   const resolvedMedKey = resolveMedicineKey(trimmed);
-  const medKey = resolvedMedKey || (isScheduleQuestion ? 'general_medicine' : null);
+  const medKey = resolvedMedKey || (hasCodeMixMed && isScheduleQuestion ? 'general_medicine' : null) || (isScheduleQuestion ? 'general_medicine' : null);
   const isMedQuestion =
     isScheduleQuestion ||
     /when did i take|did i take|have i taken|should i take|take.*or not|can i take|do i need to take|have to take|need to take|check if i took|whether i took|khaye ka|li kya|liya kya|le li kya|kha li kya|khai kya|khayi kya|leni hai kya|lena hai kya|khani hai kya|leni chahiye|khani chahiye|ली क्या|लिया क्या|खाई क्या|लेनी है क्या|खानी है क्या|लेनी चाहिए|khaaichi ki|khayichi ki|khaibi ki|nebi ki|khaili ki|ଖାଇଛି କି|ନେବି କି|ନେଇଛି କି|ଖାଏଲି କି|ଖାଇବି କି|କେତେବେଳେ|କରିବି କି|കഴിച്ചോ|കഴിക്കണോ|വേണ്ടയോ|ചെയ്തോ|എടുത്തോ|എപ്പോഴാണ്|എടുക്കണോ|kazhicho|kazhikkano|vendayo|cheytho|saptacha|saaptacha|veskunnana|vesukunnana|khaisi ni|kheyechi ki|ghetle ka|ghetla ka|சாப்பிட்டேனா|சாப்பிடலாமா|வேண்டுமா|వేసుకున్నానా|వేసుకోవాలా|వద్దా|খেয়েছি কি|খেতে হবে কি|खायची का|घ्यायची का|घेतली का|याद है क्या/i.test(
@@ -462,7 +548,7 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
 
   if (
     isVerbalScamDescription ||
-    /scam|fraud|fake|farzi|thagi|thaka|yemaathu|protharona|fasavnuk|\botp\b|\bkyc\b|\bpolice\b|\blink\b|digital arrest|lottery|phishing|message check|check message|check this message|check sms|ye message|ehi message|ee message|scam aano|nokku|ई मैसेज|यह मैसेज|ଏହି ମେସେଜ୍|ഈ മെസ്സേജ്|மெசேஜ்.*சரி|మెసేజ్.*నిజ|মেসেজ.*আসল|हा मेसेज|is this safe|is this a scam|is it safe|is it fake|asli|nakli|धोखा|फ्रॉड|ଓଟିପି|ଠକେଇ|ଜାଲି|మోసం|மோசடி|തട്ടിപ്പ്|മെസ്സേജ് നോക്കൂ|സന്ദേശം പരിശോധിക്കൂ/i.test(
+    /scam|fraud|fake|farzi|thagi|thaka|yemaathu|protharona|fasavnuk|\botp\b|\bkyc\b|\bpolice\b|\bcbi\b|\blink\b|digital arrest|bank block|account block|electricity cut|power cut|lottery|phishing|message check|check message|check this message|check sms|ye message|ehi message|ee message|scam aano|nokku|ई मैसेज|यह मैसेज|ଏହି ମେସେଜ୍|ഈ മെസ്സേജ്|மெசேஜ்.*சரி|మెసేజ్.*నిజ|মেসেজ.*আসল|हा मेसेज|is this safe|is this a scam|is it safe|is it fake|asli|nakli|धोखा|फ्रॉड|डिजिटल अरेस्ट|सीबीआई|पुलिस|लिंक|बैंक ब्लॉक|बिजली कट|ଓଟିପି|ଠକେଇ|ଜାଲି|ଲିଙ୍କ୍|ଆକାଉଣ୍ଟ ବନ୍ଦ|ବିଜୁଳି କଟିଯିବ|మోసం|లింక్|ఖాతా బ్లాక్|కరెంట్ కట్|மோசடி|லிங்க்|அக்கவுண்ட் பிளாக்|തട്ടിപ്പ്|ലിങ്ക്|അക്കൗണ്ട് ബ്ലോക്ക്|മെസ്സേജ് നോക്കൂ|സന്ദേശം പരിശോധിക്കൂ|জালিয়াতি|প্রতারণা|লিংক|অ্যাকাউন্ট ব্লক|फसवणूक|लिंक|खाते बंद/i.test(
       lower
     )
   ) {
@@ -473,7 +559,8 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
       'ta-IN': 'உங்கள் மெசேஜை சரிபார்க்கிறேன். இது மோசடியா என்று பார்க்கிறேன்.',
       'te-IN': 'మీ మెసేజ్ చెక్ చేస్తున్నాను. ఇది మోసమా కాదా చూస్తున్నాను.',
       'bn-IN': 'আমি আপনার মেসেজ পরীক্ষা করছি। এটি নিরাপদ কিনা দেখছি।',
-      'mr-IN': 'मी तुमचा मेसेज तपासत आहे. यात काही फसवणूक आहे का ते पाहत आहे.'
+      'mr-IN': 'मी तुमचा मेसेज तपासत आहे. यात काही फसवणूक आहे का ते पाहत आहे.',
+      'en-IN': 'Checking your message to see if it is safe or a scam.'
     };
     return {
       intent: 'check_scam',
@@ -501,7 +588,8 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
       'ta-IN': 'உங்கள் மெசேஜை வாசித்து காட்டுகிறேன்.',
       'te-IN': 'మీ మెసేజ్ చదివి వినిపిస్తున్నాను.',
       'bn-IN': 'আমি আপনার মেসেজ পড়ে শোনাচ্ছি।',
-      'mr-IN': 'मी तुमचा मेसेज वाचून दाखवत आहे.'
+      'mr-IN': 'मी तुमचा मेसेज वाचून दाखवत आहे.',
+      'en-IN': 'I will read your message aloud.'
     };
     return {
       intent: 'read_message',
@@ -529,7 +617,8 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
       'ta-IN': 'பிரியாவுக்கு இப்போது வீடியோ கால் செய்கிறேன்.',
       'te-IN': 'ప్రియాకు వీడియో కాల్ కనెక్ట్ చేస్తున్నాను.',
       'bn-IN': 'প্রিয়াকে ভিডিও কল করছি।',
-      'mr-IN': 'प्रियाला व्हिडिओ कॉल लावत आहे.'
+      'mr-IN': 'प्रियाला व्हिडिओ कॉल लावत आहे.',
+      'en-IN': 'Connecting a video call to Priya.'
     };
     return {
       intent: 'video_call',
@@ -544,32 +633,45 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
     };
   }
 
-  // 11. Play Music
+  // 11. Clarification-First 4-Language Music & Bhajan (Rules A, B, C)
   if (
-    /bhajan|song|gaana|music|youtube|lata|lagao|chalao|play|sunao|ଭଜନ|ଗୀତ|गाना|भजन|പാട്ട്|paattu|ഗാനം|ഭജൻ|yesudas|യേശുദാസ്|വെയ്ക്കൂ/i.test(
-      lower
-    )
+    awaitingMusicChoice ||
+    CLIENT_MUSIC_ANYTHING_REGEX.test(lower) ||
+    CLIENT_MUSIC_GENERIC_REGEX.test(lower)
   ) {
-    const musicReplies: Record<LanguageCode, string> = {
-      'ml-IN': 'നിങ്ങൾക്കായി മനോഹരമായ ഭക്തിഗാനം വെക്കാം.',
-      'or-IN': 'ଆପଣଙ୍କ ପାଇଁ ଶାନ୍ତିପୂର୍ଣ୍ଣ ଭଜନ ବଜାଉଛି।',
-      'hi-IN': 'आपके लिए मधुर भजन चला रही हूँ।',
-      'ta-IN': 'உங்களுக்காக இனிய பக்தி பாடல் ஒலிக்கிறேன்.',
-      'te-IN': 'మీ కోసం ప్రశాంతమైన భక్తి పాట ప్లే చేస్తున్నాను.',
-      'bn-IN': 'আপনার জন্য ভজন বাজাচ্ছি।',
-      'mr-IN': 'तुमच्यासाठी सुंदर भजन लावत आहे.'
-    };
-    return {
-      intent: 'play_music',
-      slots: { query: 'bhajan' },
-      confidence: 0.9,
-      language,
-      reply: musicReplies[language] || musicReplies['hi-IN'],
-      engine: 'offline',
-      sttEngine: 'offline',
-      keyConfigured: false,
-      transcript: trimmed
-    };
+    const decision = resolveClientMusicTurn(trimmed, language, awaitingMusicChoice);
+    if (decision) {
+      if (decision.mode === 'clarify') {
+        return {
+          intent: 'general_answer',
+          slots: { awaitingMusicChoice: true },
+          confidence: 0.94,
+          language,
+          reply: decision.reply,
+          engine: 'offline',
+          sttEngine: 'offline',
+          keyConfigured: false,
+          transcript: trimmed
+        };
+      }
+      if (decision.mode === 'play' && decision.musicAction) {
+        return {
+          intent: 'play_music',
+          slots: {
+            awaitingMusicChoice: false,
+            query: decision.musicAction.searchQuery,
+            musicAction: decision.musicAction
+          },
+          confidence: 0.95,
+          language,
+          reply: decision.reply,
+          engine: 'offline',
+          sttEngine: 'offline',
+          keyConfigured: false,
+          transcript: trimmed
+        };
+      }
+    }
   }
 
   // 12. Find Memory (Coastal/Sambalpuri Odia + South/Central/Malabar Malayalam + all 7 dialects)
@@ -590,7 +692,8 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
       'ta-IN': `உங்கள் ${nativeItem} எங்குள்ளது என்று பார்க்கிறேன்.`,
       'te-IN': `మీ ${nativeItem} ఎక్కడ ఉందో చూస్తున్నాను.`,
       'bn-IN': `আপনার ${nativeItem} কোথায় আছে দেখছি।`,
-      'mr-IN': `तुमची ${nativeItem} कुठे ठेवली आहे ते पाहत आहे.`
+      'mr-IN': `तुमची ${nativeItem} कुठे ठेवली आहे ते पाहत आहे.`,
+      'en-IN': `Let me check where you kept your ${nativeItem}.`
     };
 
     return {
@@ -612,7 +715,7 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
 
   // 13. Save Memory
   const isSaveStatement =
-    /rakhi hai|rakha hai|rakha|rakhi|kept|put|placed|drawer|table|almirah|bag|kitchen|yaad rakhna|remember|save|vechu|vechhen|vechirukken|vachath|vachirunnu|pettina|pettanu|rekhechi|rakhsi|thevli|thevla|orthu vekkuka|rakhichhe|rakhithili|ରଖିଛି|ରଖିଛେ|ରଖିଥିଲି|ରଖାଯାଇଛି|ମନେ ରଖ|ଉପରେ|ଦରାଜ|रखा है|रखी है|याद रखना|വെച്ചു|വെച്ചിട്ടുണ്ട്|വച്ചിരുന്നു|ഓർത്തു വെക്കൂ|വലിപ്പിൽ|മേശയിൽ|അലമാരയിൽ/i.test(
+    /rakhi hai|rakha hai|rakha|rakhi|kept|put|placed|drawer|table|almirah|bag|kitchen|yaad rakhna|remember|save|vechu|vechhen|vechirukken|vachath|vachirunnu|pettina|pettanu|rekhechi|rakhsi|thevli|thevla|orthu vekkuka|rakhichhe|rakhithili|ରଖିଛି|ରଖିଛେ|ରଖିଥିଲି|ରଖାଯାଇଛି|ମନେ ରଖ|ଉପରେ|ଦରାଜ|रखा है|रखी है|याद रखना|വെച്ചു|വെച്ചിട്ടുണ്ട്|വച്ചിരുന്നു|ഓർത്തു വെക്കൂ|വലിപ്പിൽ|മേശയിൽ|അലമാരയിൽ|வைத்திருக்கிறேன்|வைத்தேன்|பெட்டியில்|மேசையில்|పెట్టాను|ఉంచాను|డ్రాయర్లో|টেবিলে|রেখেছি|রাখা আছে|মনে রেখো|ठेवले आहे|ठेवली आहे|लक्षात ठेव/i.test(
       lower
     );
 
@@ -625,7 +728,15 @@ export function classifyOffline(transcript: string, language: LanguageCode): Cla
       lower.includes('on') ||
       lower.includes('ରେ') ||
       lower.includes('ൽ') ||
-      lower.includes('യിൽ'))
+      lower.includes('യിൽ') ||
+      lower.includes('లో') ||
+      lower.includes('పై') ||
+      lower.includes('में') ||
+      lower.includes('पर') ||
+      lower.includes('ல்') ||
+      lower.includes('তে') ||
+      lower.includes('मध्ये') ||
+      lower.includes('वर'))
   ) {
     const nativeItem = localizedItems[extracted.canonical] || extracted.canonical;
     const itemKey = canonicalToItemKey(extracted.canonical);

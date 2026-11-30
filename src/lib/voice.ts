@@ -367,7 +367,7 @@ async function fetchServerTtsChunk(
   controller: AbortController
 ): Promise<FetchedTtsChunk | null> {
   const startedAt = Date.now();
-  const timeoutId = setTimeout(() => controller.abort(), 9000);
+  const timeoutId = setTimeout(() => controller.abort(), 13500);
 
   try {
     const res = await fetch('/api/tts', {
@@ -922,8 +922,8 @@ export function listen(options: {
         }
       };
 
-      // 100ms timeslices catch ultra-short/rapid words without clipping
-      mediaRecorder.start(100);
+      // 50ms timeslices catch ultra-short/rapid regional words without pre-speech clipping
+      mediaRecorder.start(50);
 
       playMicStartChime();
 
@@ -1005,7 +1005,7 @@ export function listen(options: {
             if (!hasSpoken) {
               if (rms > onsetThreshold) {
                 speechConsecutiveMs += dt;
-                if (speechConsecutiveMs >= 45) {
+                if (speechConsecutiveMs >= 25) {
                   hasSpoken = true;
                   continuousSilenceMs = 0;
                   if (noSpeechTimeoutId) {
@@ -1020,7 +1020,7 @@ export function listen(options: {
             } else {
               if (rms < silenceThreshold) {
                 continuousSilenceMs += dt;
-                if (continuousSilenceMs >= 2100) {
+                if (continuousSilenceMs >= 2200) {
                   finish();
                   return;
                 }

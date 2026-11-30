@@ -5,9 +5,12 @@ export type LanguageCode =
   | 'bn-IN'
   | 'mr-IN'
   | 'or-IN'
-  | 'ml-IN';
+  | 'ml-IN'
+  | 'en-IN';
 
 export type AppState = 'idle' | 'listening' | 'thinking' | 'speaking';
+
+export type ThemeMode = 'light' | 'dark';
 
 export type SpeechRatePref = 'normal' | 'slow';
 
@@ -21,7 +24,8 @@ export type MedicineKey =
   | 'sugar_tablet'
   | 'thyroid_tablet'
   | 'heart_tablet'
-  | 'general_medicine';
+  | 'general_medicine'
+  | 'all_medicines';  // Multi-medicine bedtime/schedule overview
 
 export type DocumentPresetId =
   | 'prescription'
@@ -78,8 +82,18 @@ export type IntentType =
   | 'bigger_text'
   | 'normal_text'
   | 'daily_recap'
+  | 'switch_theme'
   | 'general_answer'
   | 'unknown';
+
+export type MusicLanguageCode = 'or' | 'ml' | 'hi' | 'en';
+
+export interface MusicActionPayload {
+  title: string;
+  artist: string;
+  language: MusicLanguageCode;
+  searchQuery: string;
+}
 
 export interface IntentSlots {
   item?: string;                 // Native script item name (e.g. "താക്കോൽ", "ଚାବି")
@@ -89,10 +103,14 @@ export interface IntentSlots {
   medicineKey?: MedicineKey;     // bp_tablet | sugar_tablet | thyroid_tablet | heart_tablet | general_medicine
   medicineName?: string;         // Native script medicine name
   askingSchedule?: boolean;      // True when asking when/next dose according to doctor's Rx
+  queryMode?: 'bedtime' | 'all_today' | 'next_dose';  // How to evaluate multi-medicine schedule
   documentType?: DocumentPresetId;
   query?: string;                // Song / YouTube query
+  musicAction?: MusicActionPayload;
+  awaitingMusicChoice?: boolean; // True when assistant asked user which bhajan/song they want
   contact?: string;              // Contact name/relation (e.g. "Priya")
   targetLanguage?: LanguageCode; // Target language for switch_language
+  targetTheme?: ThemeMode;       // Target theme for switch_theme
   spokenScamText?: string;       // Summary of verbal scam call/SMS described aloud by user
 }
 
@@ -167,6 +185,7 @@ export interface ClassificationResult {
   rescueApplied?: string;
   sttEngine?: string;
   keyConfigured: boolean;
+  rateLimited?: boolean;
   transcript?: string;
   error?: string;
   serverError?: string;
@@ -238,6 +257,7 @@ export interface DebugInfo {
   rescueApplied?: string;
   speechRate: SpeechRatePref;
   largeText: boolean;
+  theme?: ThemeMode;
   medLogsCount: number;
   keyConfigured: boolean;
   geminiConfigured: boolean;

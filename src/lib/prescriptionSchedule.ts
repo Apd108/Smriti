@@ -197,6 +197,13 @@ function getSlotLabelText(
       evening: 'संध्याकाळी',
       night: 'रात्री',
       bedtime: 'झोपण्यापूर्वी'
+    },
+    'en-IN': {
+      morning: 'Morning',
+      afternoon: 'Afternoon',
+      evening: 'Evening',
+      night: 'Night',
+      bedtime: 'Bedtime'
     }
   };
   return (map[language] || map['hi-IN'])[label];
@@ -256,6 +263,13 @@ function getMealTimingText(
       empty_stomach: 'उपाशीपोटी',
       bedtime: 'झोपताना',
       any: 'केव्हाही'
+    },
+    'en-IN': {
+      before_food: 'before food',
+      after_food: isMorning ? 'after breakfast' : 'after food',
+      empty_stomach: 'empty stomach',
+      bedtime: 'at bedtime',
+      any: 'anytime'
     }
   };
   return (map[language] || map['hi-IN'])[mealTiming];
@@ -277,6 +291,9 @@ function getTomorrowWord(language: LanguageCode): string {
       return 'আগামীকাল';
     case 'mr-IN':
       return 'उद्या';
+    case 'en-IN':
+    default:
+      return 'tomorrow';
   }
 }
 
@@ -327,6 +344,12 @@ export function getMedicineLocalizedShortName(
       sugar_tablet: 'शुगरची गोळी (Metformin 500mg)',
       thyroid_tablet: 'थायरॉईड गोळी',
       heart_tablet: 'हृदयाची गोळी'
+    },
+    'en-IN': {
+      bp_tablet: 'BP Tablet (Amlodipine 5mg)',
+      sugar_tablet: 'Sugar Tablet (Metformin 500mg)',
+      thyroid_tablet: 'Thyroid Tablet',
+      heart_tablet: 'Heart Tablet'
     }
   };
   return byLang[language]?.[medicineKey] || fallbackName;
@@ -629,6 +652,13 @@ export function formatScheduleSpeech(
       upcoming_today_with_missed_earlier: '⚠️ आधीचा डोस राहिला • पुढचा आजच',
       missed_today_next_tomorrow: '⚠️ आजची वेळ निघून गेली आहे',
       completed_today: '✓ आजचा डोस पूर्ण झाला आहे'
+    },
+    'en-IN': {
+      due_now: '⏰ Dose due now',
+      upcoming_today: '🕒 Next dose today',
+      upcoming_today_with_missed_earlier: '⚠️ Earlier dose missed • Next today',
+      missed_today_next_tomorrow: '⚠️ Today’s dose window passed',
+      completed_today: '✓ Completed for today'
     }
   };
 
@@ -682,6 +712,13 @@ export function formatScheduleSpeech(
           : `⏰ आत्ता: ${nowClock} → पुढचा डोस: ${nextTargetPhrase}${
               !comp.isNextSlotTomorrow ? ` (${countdownLocal})` : ''
             }`;
+      case 'en-IN':
+      default:
+        return comp.status === 'due_now'
+          ? `⏰ Time: ${nowClock} → Take now (${nextTargetPhrase})`
+          : `⏰ Now: ${nowClock} → Next dose: ${nextTargetPhrase}${
+              !comp.isNextSlotTomorrow ? ` (${countdownLocal})` : ''
+            }`;
     }
   })();
 
@@ -704,6 +741,9 @@ export function formatScheduleSpeech(
           return `এখন ${nowClock} বাজে। ডাক্তারের প্রেসক্রিপশন অনুযায়ী ${nextSlotPeriod} ${nextSlotClock} (${nextMeal}) খাওয়ার কথা ছিল। পরের ডোজ ${tomorrowWord} ${nextSlotClock}-য় — দেরিতে ওষুধ খাওয়ার আগে ডাক্তার বা প্রিয়াকে জিজ্ঞাসা করুন।`;
         case 'mr-IN':
           return `आत्ता ${nowClock} वाजले आहेत. डॉक्टरांच्या चिठ्ठीनुसार ${nextSlotPeriod} ${nextSlotClock} (${nextMeal}) घ्यायची होती. पुढचा डोस ${tomorrowWord} ${nextSlotClock} वाजता आहे — उशिरा गोळी घेण्यापूर्वी डॉक्टर किंवा प्रियाला विचारा.`;
+        case 'en-IN':
+        default:
+          return `It is ${nowClock}. Per your doctor's prescription, the dose was at ${nextSlotPeriod} ${nextSlotClock} (${nextMeal}). Next dose is ${tomorrowWord} at ${nextSlotClock} — please ask your doctor or Priya before taking a late dose.`;
       }
     }
     if (comp.status === 'upcoming_today_with_missed_earlier' && comp.missedSlots.length > 0) {
@@ -725,6 +765,9 @@ export function formatScheduleSpeech(
           return `${mPeriod} (${mClock}) ডোজ লেখা হয়নি। দয়া করে একসাথে দুটি ট্যাবলেট খাবেন না — আজ ${nextSlotPeriod} ${nextSlotClock}-য় কেবল একটি ডোজ নিন।`;
         case 'mr-IN':
           return `${mPeriod} (${mClock}) डोस नोंदवलेला नाही. कृपया दोन गोळ्या एकत्र घेऊ नका — आज ${nextSlotPeriod} ${nextSlotClock} वाजता एकच गोळी घ्या.`;
+        case 'en-IN':
+        default:
+          return `The ${mPeriod} (${mClock}) dose was not logged. Please do not double up — take only one dose at ${nextSlotPeriod} ${nextSlotClock} today.`;
       }
     }
     if (comp.status === 'due_now' && comp.missedSlots.length > 0) {
@@ -743,6 +786,9 @@ export function formatScheduleSpeech(
           return 'আগের ডোজ বাদ পড়েছে, তাই এখন কেবল একটিই ওষুধ খাবেন।';
         case 'mr-IN':
           return 'आधीचा डोस राहिला असल्याने आत्ता फक्त एकच गोळी घ्या.';
+        case 'en-IN':
+        default:
+          return 'An earlier dose was missed, so please take only one tablet now (do not double up).';
       }
     }
     return '';
@@ -765,6 +811,9 @@ export function formatScheduleSpeech(
           return `এখন ${nowClock} বাজে। আপনি আজ ${lastTakenClock}-য় ${medLabel} খেয়েছেন। ${rule.doctorName}-এর প্রেসক্রিপশন (${rule.patternCode}) অনুযায়ী পরের ডোজ ${nextTargetPhrase} (${nextMeal})।`;
         case 'mr-IN':
           return `आत्ता ${nowClock} वाजले आहेत. तुम्ही आज ${lastTakenClock} वाजता ${medLabel} घेतली आहे. ${rule.doctorName} यांच्या चिठ्ठीनुसार (${rule.patternCode}) पुढचा डोस ${nextTargetPhrase} (${nextMeal}) आहे.`;
+        case 'en-IN':
+        default:
+          return `It is ${nowClock}. You took ${medLabel} today at ${lastTakenClock}. Per ${rule.doctorName}'s prescription (${rule.patternCode}), today's doses are complete — next dose is ${nextTargetPhrase} (${nextMeal}).`;
       }
     }
 
@@ -784,6 +833,9 @@ export function formatScheduleSpeech(
           return `এখন ${nowClock} বাজে। ${rule.doctorName}-এর প্রেসক্রিপশন (${rule.patternCode}) অনুযায়ী এখন ${medLabel} খাওয়ার সময় হয়েছে — ${nextTargetPhrase}, ${nextMeal}।`;
         case 'mr-IN':
           return `आत्ता ${nowClock} वाजले आहेत. ${rule.doctorName} यांच्या चिठ्ठीनुसार (${rule.patternCode}) आत्ता ${medLabel} घेण्याची वेळ झाली आहे — ${nextTargetPhrase}, ${nextMeal}.`;
+        case 'en-IN':
+        default:
+          return `It is ${nowClock}. Per ${rule.doctorName}'s prescription (${rule.patternCode}), it is time for ${medLabel} — ${nextTargetPhrase}, ${nextMeal}.`;
       }
     }
 
@@ -808,6 +860,9 @@ export function formatScheduleSpeech(
           return `এখন ${nowClock} বাজে। ${rule.doctorName}-এর প্রেসক্রিপশন (${rule.patternCode}) অনুযায়ী ${medLabel}-এর পরের ডোজ ${nextTargetPhrase} (${countdownLocal}), ${nextMeal}।`;
         case 'mr-IN':
           return `आत्ता ${nowClock} वाजले आहेत. ${rule.doctorName} यांच्या चिठ्ठीनुसार (${rule.patternCode}) ${medLabel} चा पुढचा डोस ${nextTargetPhrase} (${countdownLocal}), ${nextMeal} आहे.`;
+        case 'en-IN':
+        default:
+          return `It is ${nowClock}. Per ${rule.doctorName}'s prescription (${rule.patternCode}), the next dose of ${medLabel} is ${nextTargetPhrase} (${countdownLocal}), ${nextMeal}.`;
       }
     })();
 
@@ -839,5 +894,348 @@ export function getDoctorRxHeaderLabel(language: LanguageCode): string {
       return 'ডাক্তারের প্রেসক্রিপশন';
     case 'mr-IN':
       return 'डॉक्टरांची चिठ्ठी';
+    case 'en-IN':
+    default:
+      return "Doctor's Prescription";
   }
+}
+
+export type FullScheduleItemStatus =
+  | 'TAKE_TONIGHT'
+  | 'DUE_NOW'
+  | 'TAKEN'
+  | 'NOT_NEEDED_TONIGHT'
+  | 'UPCOMING';
+
+export interface FullScheduleItem {
+  rule: PrescriptionRule;
+  localizedName: string;
+  status: FullScheduleItemStatus;
+  statusPill: string;
+  nightSlotTimeLabel?: string;
+}
+
+export interface FullPrescriptionScheduleEvaluation {
+  queryMode: 'bedtime' | 'all_today';
+  items: FullScheduleItem[];
+  hasTakeTonight: boolean;
+  hasDueNow: boolean;
+  dueMedicineRule: PrescriptionRule | null;
+  spokenText: string;
+}
+
+function ruleHasNightSlot(rule: PrescriptionRule): PrescriptionSlot | null {
+  const nightSlot = rule.slots.find(
+    (s) => s.label === 'night' || s.label === 'bedtime' || s.hour >= 18
+  );
+  if (nightSlot) return nightSlot;
+
+  const p = (rule.patternCode || '').trim().toUpperCase();
+  const numericMatch = p.match(/^(\d)-(\d)-(\d)(?:-(\d))?/);
+  if (numericMatch) {
+    const nightCount = Number(numericMatch[3] || 0) + Number(numericMatch[4] || 0);
+    if (nightCount > 0) {
+      return { label: 'night', hour: 20, minute: 0, mealTiming: 'after_food' };
+    }
+    return null;
+  }
+  if (/\b(TDS|QID|BD|BID|HS|BEDTIME|NOCTE|NIGHT)\b/i.test(p)) {
+    return { label: 'night', hour: 20, minute: 0, mealTiming: 'after_food' };
+  }
+  return null;
+}
+
+function formatLocalizedMealTimingShort(
+  mealTiming: PrescriptionSlot['mealTiming'],
+  language: LanguageCode | 'en'
+): string {
+  if (mealTiming === 'before_food' || mealTiming === 'empty_stomach') {
+    switch (language) {
+      case 'or-IN': return 'ଖାଇବା ପୂର୍ବରୁ';
+      case 'te-IN': return 'భోజనానికి ముందు';
+      case 'ml-IN': return 'ഭക്ഷണത്തിന് മുമ്പ്';
+      case 'ta-IN': return 'சாப்பாட்டுக்கு முன்';
+      case 'bn-IN': return 'খাওয়ার আগে';
+      case 'mr-IN': return 'जेवणापूर्वी';
+      case 'en': return 'before food';
+      case 'hi-IN':
+      default: return 'खाने से पहले';
+    }
+  }
+  if (mealTiming === 'bedtime') {
+    switch (language) {
+      case 'or-IN': return 'ଶୋଇବା ପୂର୍ବରୁ';
+      case 'te-IN': return 'పడుకునే ముందు';
+      case 'ml-IN': return 'ഉറങ്ങുന്നതിന് മുമ്പ്';
+      case 'ta-IN': return 'தூங்கும் முன்';
+      case 'bn-IN': return 'ঘুমানোর আগে';
+      case 'mr-IN': return 'झोपण्यापूर्वी';
+      case 'en': return 'at bedtime';
+      case 'hi-IN':
+      default: return 'सोने से पहले';
+    }
+  }
+  switch (language) {
+    case 'or-IN': return 'ଖାଇବା ପରେ';
+    case 'te-IN': return 'భోజనం తర్వాత';
+    case 'ml-IN': return 'ഭക്ഷണത്തിന് ശേഷം';
+    case 'ta-IN': return 'சாப்பிட்ட பிறகு';
+    case 'bn-IN': return 'খাবারের পর';
+    case 'mr-IN': return 'जेवणानंतर';
+    case 'en': return 'after food';
+    case 'hi-IN':
+    default: return 'खाने के बाद';
+  }
+}
+
+function formatFullScheduleStatusPill(
+  status: FullScheduleItemStatus,
+  timeLabel: string,
+  mealLabel: string,
+  language: LanguageCode | 'en'
+): string {
+  switch (status) {
+    case 'TAKE_TONIGHT':
+      switch (language) {
+        case 'or-IN': return `ରାତିରେ ନିଅନ୍ତୁ (${mealLabel}) • ${timeLabel}`;
+        case 'te-IN': return `రాత్రి వేసుకోండి (${mealLabel}) • ${timeLabel}`;
+        case 'ml-IN': return `രാത്രി കഴിക്കണം (${mealLabel}) • ${timeLabel}`;
+        case 'ta-IN': return `இரவு சாப்பிடவும் (${mealLabel}) • ${timeLabel}`;
+        case 'bn-IN': return `রাতে খাবেন (${mealLabel}) • ${timeLabel}`;
+        case 'mr-IN': return `रात्री घ्या (${mealLabel}) • ${timeLabel}`;
+        case 'en': return `Take tonight ${mealLabel} • ${timeLabel}`;
+        case 'hi-IN':
+        default: return `रात में लें (${mealLabel}) • ${timeLabel}`;
+      }
+    case 'DUE_NOW':
+      switch (language) {
+        case 'or-IN': return `ଏବେ ନେବାର ଅଛି • ${timeLabel}`;
+        case 'te-IN': return `ఇప్పుడు వేసుకోవాలి • ${timeLabel}`;
+        case 'ml-IN': return `ഇപ്പോൾ കഴിക്കണം • ${timeLabel}`;
+        case 'ta-IN': return `இப்போது சாப்பிடவும் • ${timeLabel}`;
+        case 'bn-IN': return `এখনই খেতে হবে • ${timeLabel}`;
+        case 'mr-IN': return `आत्ता घ्यायची वेळ • ${timeLabel}`;
+        case 'en': return `Due now • ${timeLabel}`;
+        case 'hi-IN':
+        default: return `अभी लेने का समय • ${timeLabel}`;
+      }
+    case 'TAKEN':
+      switch (language) {
+        case 'or-IN': return '✓ ଆଜି ନେଇ ସାରିଛନ୍ତି';
+        case 'te-IN': return '✓ ఈరోజు వేసుకున్నారు';
+        case 'ml-IN': return '✓ ഇന്ന് കഴിച്ചു';
+        case 'ta-IN': return '✓ இன்று எடுத்தாயிற்று';
+        case 'bn-IN': return '✓ আজ খেয়েছেন';
+        case 'mr-IN': return '✓ आज घेतली आहे';
+        case 'en': return '✓ Taken today';
+        case 'hi-IN':
+        default: return '✓ आज ले चुके हैं';
+      }
+    case 'NOT_NEEDED_TONIGHT':
+      switch (language) {
+        case 'or-IN': return 'କେବଳ ସକାଳ • ରାତିରେ ଦରକାର ନାହିଁ';
+        case 'te-IN': return 'ఉదయం మాత్రమే • రాత్రి అవసరం లేదు';
+        case 'ml-IN': return 'രാവിലെ മാത്രം • രാത്രി വേണ്ട';
+        case 'ta-IN': return 'காலையில் மட்டும் • இரவு தேவையில்லை';
+        case 'bn-IN': return 'শুধু সকালে • রাতে দরকার নেই';
+        case 'mr-IN': return 'फक्त सकाळी • रात्री नको';
+        case 'en': return 'Morning only • Not needed tonight';
+        case 'hi-IN':
+        default: return 'सिर्फ सुबह • रात में नहीं';
+      }
+    case 'UPCOMING':
+    default:
+      switch (language) {
+        case 'or-IN': return `ପରବର୍ତ୍ତୀ • ${timeLabel}`;
+        case 'te-IN': return `తర్వాత • ${timeLabel}`;
+        case 'ml-IN': return `അടുത്തത് • ${timeLabel}`;
+        case 'ta-IN': return `அடுத்தது • ${timeLabel}`;
+        case 'bn-IN': return `পরের ডোজ • ${timeLabel}`;
+        case 'mr-IN': return `पुढचा डोस • ${timeLabel}`;
+        case 'en': return `Next • ${timeLabel}`;
+        case 'hi-IN':
+        default: return `अगली खुराक • ${timeLabel}`;
+      }
+  }
+}
+
+/**
+ * Evaluate every active prescription rule against today's logs for bedtime or full-day queries.
+ * Returns per-medicine statuses and a warm, localized spoken summary across all 7 languages + English.
+ */
+export function evaluateFullPrescriptionSchedule(
+  rules: PrescriptionRule[],
+  todayLogs: MedicineDoseLog[],
+  queryMode: 'bedtime' | 'all_today' = 'bedtime',
+  now: Date = new Date(),
+  language: LanguageCode | 'en' = 'hi-IN'
+): FullPrescriptionScheduleEvaluation {
+  const effectiveLang: LanguageCode = language === 'en' ? 'hi-IN' : language;
+  const tonightCutoff = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    17,
+    0,
+    0,
+    0
+  ).getTime();
+
+  const items: FullScheduleItem[] = rules.map((rule) => {
+    const localizedName = getMedicineLocalizedShortName(
+      rule.medicineKey,
+      rule.medicineName,
+      effectiveLang
+    );
+
+    if (queryMode === 'bedtime') {
+      const nightSlot = ruleHasNightSlot(rule);
+      if (!nightSlot) {
+        return {
+          rule,
+          localizedName,
+          status: 'NOT_NEEDED_TONIGHT',
+          statusPill: formatFullScheduleStatusPill('NOT_NEEDED_TONIGHT', '', '', language)
+        };
+      }
+
+      const takenTonight = todayLogs.some(
+        (log) =>
+          (log.medicineKey === rule.medicineKey || log.medicineKey === 'general_medicine') &&
+          log.takenAt >= tonightCutoff
+      );
+      const timeLabel = formatSlotClock(nightSlot.hour, nightSlot.minute);
+      const mealLabel = formatLocalizedMealTimingShort(nightSlot.mealTiming, language);
+      const status: FullScheduleItemStatus = takenTonight ? 'TAKEN' : 'TAKE_TONIGHT';
+
+      return {
+        rule,
+        localizedName,
+        status,
+        statusPill: formatFullScheduleStatusPill(status, timeLabel, mealLabel, language),
+        nightSlotTimeLabel: timeLabel
+      };
+    }
+
+    const comp = computeNextDose(rule, todayLogs, now);
+    const timeLabel = formatSlotClock(comp.nextSlot.hour, comp.nextSlot.minute);
+    const mealLabel = formatLocalizedMealTimingShort(comp.nextSlot.mealTiming, language);
+    let status: FullScheduleItemStatus = 'UPCOMING';
+    if (comp.status === 'completed_today') {
+      status = 'TAKEN';
+    } else if (comp.status === 'due_now') {
+      status = comp.nextSlot.hour >= 18 ? 'TAKE_TONIGHT' : 'DUE_NOW';
+    }
+    return {
+      rule,
+      localizedName,
+      status,
+      statusPill: formatFullScheduleStatusPill(status, timeLabel, mealLabel, language),
+      nightSlotTimeLabel: timeLabel
+    };
+  });
+
+  const takeList = items.filter((i) => i.status === 'TAKE_TONIGHT' || i.status === 'DUE_NOW');
+  const takenList = items.filter((i) => i.status === 'TAKEN');
+  const notNeededList = items.filter((i) => i.status === 'NOT_NEEDED_TONIGHT');
+  const upcomingList = items.filter((i) => i.status === 'UPCOMING');
+
+  const joinNames = (arr: FullScheduleItem[]) => arr.map((i) => i.localizedName).join(', ');
+  const takeNames = joinNames(takeList);
+  const takenNames = joinNames(takenList);
+  const notNeededNames = joinNames(notNeededList);
+  const upcomingNames = joinNames(upcomingList);
+
+  const spokenText = (() => {
+    if (items.length === 0) {
+      switch (language) {
+        case 'or-IN': return 'ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ଡାକ୍ତରଙ୍କ ପ୍ରେସକ୍ରିପସନ୍ ସେଭ୍ ହୋଇନାହିଁ।';
+        case 'te-IN': return 'ఇంకా డాక్టర్ ప్రిస్క్రిప్షన్ సేవ్ కాలేదు.';
+        case 'ml-IN': return 'ഡോക്ടറുടെ കുറിപ്പടി ഇതുവരെ ചേർത്തിട്ടില്ല.';
+        case 'ta-IN': return 'டாக்டர் சீட்டு இன்னும் சேமிக்கப்படவில்லை.';
+        case 'bn-IN': return 'এখনও কোনো ডাক্তারের প্রেসক্রিপশন সেভ করা হয়নি।';
+        case 'mr-IN': return 'अजून डॉक्टरांची चिठ्ठी सेव्ह केलेली नाही.';
+        case 'en': return 'No doctor prescription is saved yet.';
+        case 'hi-IN':
+        default: return 'अभी तक डॉक्टर का कोई पर्चा सेव नहीं है।';
+      }
+    }
+
+    switch (language) {
+      case 'or-IN': {
+        const parts: string[] = [];
+        if (takeList.length) parts.push(`ରାତିରେ ଖାଇବା ପରେ ${takeNames} ନେବାର ଅଛି।`);
+        if (takenList.length) parts.push(`${takenNames} ଆଜି ନେଇସାରିଛନ୍ତି।`);
+        if (notNeededList.length) parts.push(`${notNeededNames} କେବଳ ସକାଳ ପାଇଁ, ରାତିରେ ନେବା ଦରକାର ନାହିଁ।`);
+        if (upcomingList.length && !takeList.length) parts.push(`ପରବର୍ତ୍ତୀ ଔଷଧ: ${upcomingNames}।`);
+        return parts.join(' ');
+      }
+      case 'te-IN': {
+        const parts: string[] = [];
+        if (takeList.length) parts.push(`రాత్రి భోజనం తర్వాత ${takeNames} వేసుకోవాలి.`);
+        if (takenList.length) parts.push(`${takenNames} ఈరోజు ఇప్పటికే వేసుకున్నారు.`);
+        if (notNeededList.length) parts.push(`${notNeededNames} ఉదయం మాత్రమే, రాత్రికి అవసరం లేదు.`);
+        if (upcomingList.length && !takeList.length) parts.push(`తదుపరి మందు: ${upcomingNames}.`);
+        return parts.join(' ');
+      }
+      case 'ml-IN': {
+        const parts: string[] = [];
+        if (takeList.length) parts.push(`രാത്രി ഭക്ഷണത്തിന് ശേഷം ${takeNames} കഴിക്കണം.`);
+        if (takenList.length) parts.push(`${takenNames} ഇന്ന് ഇതിനകം കഴിച്ചു.`);
+        if (notNeededList.length) parts.push(`${notNeededNames} രാവിലെ മാത്രം, രാത്രി വേണ്ട.`);
+        if (upcomingList.length && !takeList.length) parts.push(`അടുത്ത മരുന്ന്: ${upcomingNames}.`);
+        return parts.join(' ');
+      }
+      case 'ta-IN': {
+        const parts: string[] = [];
+        if (takeList.length) parts.push(`இரவு சாப்பிட்ட பிறகு ${takeNames} சாப்பிட வேண்டும்.`);
+        if (takenList.length) parts.push(`${takenNames} இன்று எடுத்தாயிற்று.`);
+        if (notNeededList.length) parts.push(`${notNeededNames} காலையில் மட்டும், இரவு தேவையில்லை.`);
+        if (upcomingList.length && !takeList.length) parts.push(`அடுத்த மருந்து: ${upcomingNames}.`);
+        return parts.join(' ');
+      }
+      case 'bn-IN': {
+        const parts: string[] = [];
+        if (takeList.length) parts.push(`রাতের খাবারের পর ${takeNames} খেতে হবে।`);
+        if (takenList.length) parts.push(`${takenNames} আজ ইতিমধ্যে খেয়েছেন।`);
+        if (notNeededList.length) parts.push(`${notNeededNames} শুধু সকালে, রাতে দরকার নেই।`);
+        if (upcomingList.length && !takeList.length) parts.push(`পরের ওষুধ: ${upcomingNames}।`);
+        return parts.join(' ');
+      }
+      case 'mr-IN': {
+        const parts: string[] = [];
+        if (takeList.length) parts.push(`रात्री जेवणानंतर ${takeNames} घ्यायची आहे.`);
+        if (takenList.length) parts.push(`${takenNames} आज घेतली आहे.`);
+        if (notNeededList.length) parts.push(`${notNeededNames} फक्त सकाळसाठी, रात्री नको.`);
+        if (upcomingList.length && !takeList.length) parts.push(`पुढचे औषध: ${upcomingNames}.`);
+        return parts.join(' ');
+      }
+      case 'en': {
+        const parts: string[] = [];
+        if (takeList.length) parts.push(`Please take ${takeNames} tonight after food.`);
+        if (takenList.length) parts.push(`You have already taken ${takenNames} today.`);
+        if (notNeededList.length) parts.push(`${notNeededNames} is morning-only and not needed tonight.`);
+        if (upcomingList.length && !takeList.length) parts.push(`Upcoming: ${upcomingNames}.`);
+        return parts.join(' ');
+      }
+      case 'hi-IN':
+      default: {
+        const parts: string[] = [];
+        if (takeList.length) parts.push(`रात के खाने के बाद ${takeNames} लेनी है।`);
+        if (takenList.length) parts.push(`${takenNames} आज ले चुके हैं।`);
+        if (notNeededList.length) parts.push(`${notNeededNames} सिर्फ सुबह के लिए है, रात में नहीं चाहिए।`);
+        if (upcomingList.length && !takeList.length) parts.push(`अगली दवाई: ${upcomingNames}।`);
+        return parts.join(' ');
+      }
+    }
+  })();
+
+  return {
+    queryMode,
+    items,
+    hasTakeTonight: items.some((i) => i.status === 'TAKE_TONIGHT'),
+    hasDueNow: items.some((i) => i.status === 'DUE_NOW'),
+    dueMedicineRule: takeList[0]?.rule || null,
+    spokenText
+  };
 }

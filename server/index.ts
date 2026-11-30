@@ -12,6 +12,7 @@ import {
   ServerPresetId
 } from './documentsData';
 import {
+  buildCompactRegionalPromptSummary,
   buildSarvamPromptKeyterms,
   getDialectProfile
 } from './languageKnowledge';
@@ -29,7 +30,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
@@ -231,6 +232,7 @@ const ALLOWED_INTENTS = new Set([
   'bigger_text',
   'normal_text',
   'daily_recap',
+  'switch_theme',
   'general_answer',
   'unknown'
 ]);
@@ -272,22 +274,39 @@ function parseClassificationJson(rawText: string): any {
   };
 }
 
+interface GeminiCallMeta {
+  rateLimited?: boolean;
+  statuses?: number[];
+}
+
+function getGeminiModelTimeoutMs(model: string): number {
+  const lower = model.toLowerCase();
+  if (lower.includes('3.6-flash') || lower.includes('3.5-flash-lite')) {
+    return 15000;
+  }
+  return 12000;
+}
+
 async function callGeminiWithFallback(
   models: string[],
   payload: Record<string, any>,
   rawKey: string,
-  contextTag: string
+  contextTag: string,
+  metaOut?: GeminiCallMeta
 ): Promise<any | null> {
   const expectsJson = payload?.generationConfig?.responseMimeType === 'application/json';
+  const statuses: number[] = [];
+  let hitNonRetryableStatus = false;
 
   for (const model of models) {
+    const timeoutMs = getGeminiModelTimeoutMs(model);
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${rawKey}`;
       const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(12000)
+        signal: AbortSignal.timeout(timeoutMs)
       });
 
       if (resp.ok) {
@@ -320,15 +339,25 @@ async function callGeminiWithFallback(
       }
 
       const errText = await resp.text();
+      statuses.push(resp.status);
       recordServerError(`${contextTag} (${model})`, `HTTP ${resp.status} ${errText}`);
 
       if (resp.status === 404 || resp.status === 429 || resp.status >= 500) {
         continue;
       }
-      return null;
+      hitNonRetryableStatus = true;
+      break;
     } catch (err) {
       recordServerError(`${contextTag} (${model})`, err);
     }
+  }
+
+  if (metaOut) {
+    metaOut.statuses = statuses;
+    const sawRateOrSpike = statuses.some((s) => s === 429 || s === 503);
+    const onlyRateOrTransient =
+      !hitNonRetryableStatus && statuses.every((s) => s === 429 || s === 503 || s === 404);
+    metaOut.rateLimited = Boolean(sawRateOrSpike && onlyRateOrTransient);
   }
   return null;
 }
@@ -359,19 +388,29 @@ async function fetchGoogleTTS(text: string, language: string): Promise<Buffer | 
   return null;
 }
 
+const EDGE_SYNTH_TIMEOUT_MS = 5500;
+const EDGE_RETRY_DEADLINE_MS = 11500;
+const GEMINI_TTS_COOLDOWN_MS = 60000;
+
 const edgeTtsPool = new Map<string, Promise<MsEdgeTTS>>();
 const edgeUnsupportedVoices = new Set<string>();
 let edgeConnectionBackoffUntil = 0;
 let geminiTtsRateLimitedUntil = 0;
 
-async function acquireEdgeClient(voiceName: string, timeoutMs = 2200): Promise<MsEdgeTTS> {
+async function acquireEdgeClient(
+  voiceName: string,
+  timeoutMs = EDGE_SYNTH_TIMEOUT_MS
+): Promise<MsEdgeTTS> {
   const existing = edgeTtsPool.get(voiceName);
   if (existing) {
     return existing;
   }
 
   const initPromise = (async () => {
-    const tts = new MsEdgeTTS({ connectionTimeoutMs: timeoutMs });
+    const tts = new MsEdgeTTS({
+      connectionTimeoutMs: timeoutMs,
+      synthesisTimeoutMs: timeoutMs
+    });
     await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
     return tts;
   })();
@@ -439,6 +478,31 @@ async function runEdgeStreamWithClient(
   }
 }
 
+async function resolveEdgeClientWithTimeout(
+  voiceName: string,
+  timeoutMs: number
+): Promise<{ clientPromise: Promise<MsEdgeTTS>; tts: MsEdgeTTS }> {
+  const clientPromise = acquireEdgeClient(voiceName, timeoutMs);
+  let connectTimer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const tts = await Promise.race([
+      clientPromise,
+      new Promise<MsEdgeTTS>((_, reject) => {
+        connectTimer = setTimeout(
+          () => reject(new Error(`Edge TTS connect ${timeoutMs}ms timeout`)),
+          timeoutMs
+        );
+      })
+    ]);
+    return { clientPromise, tts };
+  } catch (err) {
+    evictEdgeClient(voiceName, clientPromise);
+    throw err;
+  } finally {
+    if (connectTimer) clearTimeout(connectTimer);
+  }
+}
+
 async function fetchEdgeTTS(
   text: string,
   voiceName: string,
@@ -449,29 +513,35 @@ async function fetchEdgeTTS(
   }
 
   const rate = speechRate === 'slow' ? '-25%' : '-8%';
-  const deadlineAt = Date.now() + 3500;
+  const totalDeadlineAt = Date.now() + EDGE_RETRY_DEADLINE_MS;
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const remainingMs = deadlineAt - Date.now();
-    if (remainingMs <= 400) break;
+    const attemptBudgetMs = Math.min(EDGE_SYNTH_TIMEOUT_MS, totalDeadlineAt - Date.now());
+    if (attemptBudgetMs <= 400) break;
 
+    const attemptDeadlineAt = Date.now() + attemptBudgetMs;
     let clientPromise: Promise<MsEdgeTTS> | undefined;
     try {
-      clientPromise = acquireEdgeClient(voiceName, Math.min(2200, remainingMs));
-      let tts = await Promise.race([
-        clientPromise,
-        new Promise<MsEdgeTTS>((_, reject) =>
-          setTimeout(() => reject(new Error('Edge TTS connect timeout')), remainingMs)
-        )
-      ]);
+      const resolved = await resolveEdgeClientWithTimeout(voiceName, attemptBudgetMs);
+      clientPromise = resolved.clientPromise;
+      let tts = resolved.tts;
+
       const wsState = (tts as any)?._ws?.readyState;
       if (typeof wsState === 'number' && wsState > 1) {
         evictEdgeClient(voiceName, clientPromise);
-        clientPromise = acquireEdgeClient(voiceName, Math.min(2200, deadlineAt - Date.now()));
-        tts = await clientPromise;
+        const reconnectBudgetMs = Math.min(EDGE_SYNTH_TIMEOUT_MS, attemptDeadlineAt - Date.now());
+        if (reconnectBudgetMs <= 400) {
+          throw new Error('Edge TTS socket closed before synthesis');
+        }
+        const reacquired = await resolveEdgeClientWithTimeout(voiceName, reconnectBudgetMs);
+        clientPromise = reacquired.clientPromise;
+        tts = reacquired.tts;
       }
-      const leftMs = deadlineAt - Date.now();
-      if (leftMs <= 300) break;
+
+      const leftMs = Math.min(EDGE_SYNTH_TIMEOUT_MS, attemptDeadlineAt - Date.now());
+      if (leftMs <= 300) {
+        throw new Error(`Edge TTS ${EDGE_SYNTH_TIMEOUT_MS}ms timeout`);
+      }
       const edgeBuffer = await runEdgeStreamWithClient(tts, text, rate, leftMs);
       if (edgeBuffer && edgeBuffer.length > 1000) {
         return edgeBuffer;
@@ -485,12 +555,20 @@ async function fetchEdgeTTS(
         recordServerError(`Edge TTS (${voiceName})`, err);
         break;
       }
-      if (/timed out|timeout|econnreset|socket/i.test(msg)) {
+      const isTransientSocketErr =
+        /timed out|timeout|econnreset|econnrefused|etimedout|socket|websocket|closed|handshake/i.test(
+          msg
+        );
+      if (isTransientSocketErr) {
+        if (attempt === 0 && totalDeadlineAt - Date.now() > 800) {
+          console.warn(`[Edge TTS Retry] Transient error on ${voiceName} (${msg}); retrying once`);
+          continue;
+        }
         edgeConnectionBackoffUntil = Date.now() + 15000;
         recordServerError(`Edge TTS (${voiceName})`, err);
         break;
       }
-      if (attempt === 1 || deadlineAt - Date.now() <= 900) {
+      if (attempt === 1 || totalDeadlineAt - Date.now() <= 900) {
         recordServerError(`Edge TTS (${voiceName})`, err);
         break;
       }
@@ -581,7 +659,7 @@ async function synthesizeTts(
       }
     }
 
-    // PRIORITY 2: msedge-tts Native Indian Neural Voices (~350-600ms, 3.5s strict timeout)
+    // PRIORITY 2: msedge-tts Native Indian Neural Voices (~350-600ms, 5.5s timeout + 1 retry)
     const voiceName = NEURAL_VOICES[langKey] || 'hi-IN-SwaraNeural';
     const edgeBuffer = await fetchEdgeTTS(trimmed, voiceName, rateMode);
     if (edgeBuffer && edgeBuffer.length > 1000) {
@@ -594,17 +672,15 @@ async function synthesizeTts(
       return entry;
     }
 
-    // PRIORITY 3: Gemini Native TTS fallback (caches geminiTtsPlainMode after any 400)
-    if (isGeminiKeySet()) {
+    // PRIORITY 3: Gemini Native TTS fallback (skipped for 60s after any 429 quota error)
+    if (isGeminiKeySet() && Date.now() >= geminiTtsRateLimitedUntil) {
       const rawKey = process.env.GEMINI_API_KEY!.trim();
-      const ttsModels =
-        Date.now() < geminiTtsRateLimitedUntil
-          ? ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts']
-          : ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+      const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
       const paceStyle =
         rateMode === 'slow' ? 'very slow, extra clear, unhurried' : 'clear measured pace';
       const styleDesc = `warm, calm, gentle, loving Indian family member voice, ${paceStyle}, authentic native accent`;
 
+      let hitQuota429 = false;
       for (const model of ttsModels) {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${rawKey}`;
 
@@ -711,8 +787,9 @@ async function synthesizeTts(
                 geminiTtsPlainMode = true;
                 continue;
               }
-              if (resp.status === 429 && model === 'gemini-3.8-flash-tts') {
-                geminiTtsRateLimitedUntil = Date.now() + 60000;
+              if (resp.status === 429) {
+                geminiTtsRateLimitedUntil = Date.now() + GEMINI_TTS_COOLDOWN_MS;
+                hitQuota429 = true;
               }
               break;
             }
@@ -720,6 +797,9 @@ async function synthesizeTts(
             recordServerError(`Gemini TTS (${model}/${attempt.label})`, err);
             break;
           }
+        }
+        if (hitQuota429) {
+          break;
         }
       }
     }
@@ -766,6 +846,8 @@ app.get('/api/health', (_req: Request, res: Response) => {
   const activeModel = lastUsedClassificationModel || getClassificationModels()[0];
 
   res.json({
+    status: 'ok',
+    app: 'Tarang',
     ok: true,
     keyConfigured: Boolean(geminiConfigured || sarvamConfigured),
     geminiConfigured,
@@ -791,7 +873,7 @@ app.post('/api/scam-check', async (req: Request, res: Response) => {
     const models = getClassificationModels();
 
     const promptText = `
-You are the Scam Detection Shield for "Smriti", protecting Indian seniors (60+) from digital fraud.
+You are the Scam Detection Shield for "Tarang", protecting Indian seniors (60+) from digital fraud.
 Sender: "${sender}"
 Message: "${messageText}"
 Target User Language: ${meta.name} (${langKey}), Native Script: ${meta.script}.
@@ -923,7 +1005,7 @@ app.post('/api/explain-document', async (req: Request, res: Response) => {
     const models = getClassificationModels();
 
     const promptText = `
-You are Smriti, helping an Indian senior citizen (60+) understand a photo of a medicine strip, doctor prescription, or electricity/utility bill.
+You are Tarang, helping an Indian senior citizen (60+) understand a photo of a medicine strip, doctor prescription, or electricity/utility bill.
 Active User Language: ${meta.name} (${langKey}), Native Script: ${meta.script}. ${meta.honorificNote}
 
 Look at the image carefully and output strictly JSON:
@@ -1077,12 +1159,24 @@ function buildClassificationPrompt(
       ? `Acoustic telemetry: durationMs=${acousticMeta.durationMs ?? 0}, peakRms=${acousticMeta.peakRms ?? 0}, avgSpeechRms=${acousticMeta.avgSpeechRms ?? 0}, pauseCount=${acousticMeta.pauseCount ?? 0}, vadTriggered=${Boolean(acousticMeta.vadTriggered)}.`
       : '';
 
+  const historyLines =
+    safeContext.recentHistory.length > 0
+      ? safeContext.recentHistory
+          .slice(-12)
+          .map((t: any) => `${t?.role === 'assistant' ? 'Tarang' : 'User'}: ${t?.text || ''}`)
+          .join('\n')
+      : 'None yet (start of session).';
+
   return `
-ROLE: You are Smriti, a warm, calm, caring family companion for an Indian senior citizen (60+).
+ROLE: You are Tarang, a caring, patient, respectful younger family member and trusted companion for an elderly Indian person (60+) living alone.
 Active UI language: ${meta.name} (${language}).
 Current local time: ${safeContext.localTime}.
 Pending confirmation context: ${pendingStr}.
 ${acousticSummary}
+${buildCompactRegionalPromptSummary(language)}
+CONVERSATION HISTORY (Recent Turns — ALWAYS use this for multi-turn context):
+${historyLines}
+
 Active context JSON (savedMemories, todayMedicines, activePrescriptions, todayHydration, recentHistory):
 ${JSON.stringify(safeContext)}
 
@@ -1108,12 +1202,16 @@ ${
     : `Transcribe verbatim in natural native script (${meta.script} — ଓଡ଼ିଆ for or-IN, മലയാളം for ml-IN, Devanagari for hi-IN/mr-IN, etc.). NEVER translate Odia or Malayalam into Hindi or English.`
 }
 
-SPOKEN REGISTER RULE:
-Write "reply" in warm, everyday SPOKEN conversational ${meta.name} (like a caring granddaughter — NEVER stiff formal newspaper/textbook language), max 2 short sentences, zero jargon. ${meta.honorificNote}
+SPOKEN REGISTER & COMPANION PERSONA RULE:
+Write "reply" in warm, natural, everyday SPOKEN conversational ${meta.name} — like a caring, patient younger family member talking warmly with an elder (NEVER stiff textbook language, and NEVER robotic phrases like "I am listening, tell me what you want to know" or "ମୁଁ ଶୁଣୁଛି, ଆପଣ କଣ ଜାଣିବାକୁ ଚାହୁଁଛନ୍ତି").
+- Always respond in the exact language the user spoke: Odia using respectful "ଆପଣ", Malayalam using "നിങ്ങൾ / താങ്കൾ", Hindi using "आप", or English. Never mix languages unless the user does.
+- When the user is sharing their day, feelings (tired, lonely, happy), daily routines (going to sleep, waking up, meals, weather), memories (temple, festivals, family), or general questions, give a genuine, warm, thoughtful 2–4 sentence response that directly acknowledges what they said, shows care, and asks a gentle follow-up question when appropriate (or wishes them peaceful rest if they are going to sleep). ${meta.honorificNote}
 
 SEMANTIC INTENT RULES & STRICT NEGATIVE CONSTRAINTS:
 - "sos_help": Any distress, fall, dizziness, chest pain, breathless/panicked speech, or urgent help phrase in any dialect (highest priority).
-- "check_medicine": STRICT NEGATIVE RULE — "check_medicine" and "log_medicine" MUST ONLY be returned if the user EXPLICITLY talks about a medicine, pill, tablet, dose, BP/sugar/thyroid/heart medicine, dawai, goli, ଔଷଧ, ବଟିକା, മരുന്ന്, ഗുളിക, மருந்து, மందు, ওষুধ. NEVER trigger "check_medicine" for time, date, weather, or general questions! When genuine ("Should I take my medicine?", "Did I take my tablet?", "When did I take my BP tablet?", "According to the doctor's prescription, when should I take the BP tablet?", "When is my next sugar dose?", "ମୁଁ ଔଷଧ ଖାଇବି କି ନାହିଁ?", "ଡାକ୍ତରଙ୍କ ପ୍ରେସକ୍ରିପସନ୍ ଅନୁସାରେ କେତେବେଳେ ଖାଇବି?", "ഞാൻ മരുന്ന് കഴിക്കണോ വേണ്ടയോ?", "ഡോക്ടറുടെ കുറിപ്പടി പ്രകാരം എപ്പോഴാണ് കഴിക്കേണ്ടത്?", "mandu veskunnana?"), check "todayMedicines", "activePrescriptions", and "${safeContext.localTime}" accurately! Set "medicineKey" ("bp_tablet" | "sugar_tablet" | "thyroid_tablet" | "heart_tablet" | "general_medicine") + native "medicineName"/"item", and set "askingSchedule": true whenever the user asks WHEN to take a medicine, about their next dose, or what the doctor's prescription says about timing (do NOT route prescription-timing questions to "explain_document"). Never change dosages or advise doubling missed doses.
+- "check_medicine": STRICT NEGATIVE RULE — "check_medicine" and "log_medicine" MUST ONLY be returned if the user EXPLICITLY talks about a medicine, pill, tablet, dose, BP/sugar/thyroid/heart medicine, dawai, goli, ଔଷଧ, ବଟିକା, മരുന്ന്, ഗുളിക, மருந்து, மందు, ওষুধ, or ANY Indian code-mixed loanword for medicine/tablet ("ମେଡିସିନ୍", "ମେଡ଼ିସିନ୍", "ଟାବଲେଟ୍", "మెడిసిన్", "టాబ్లెట్", "मेडिसिन", "टैबलेट", "മെഡിസിൻ", "ടാബ്ലറ്റ്", "மெடிசின்", "டேப்லெட்", "মেডিসিন", "ট্যাবলেট"). NEVER trigger "check_medicine" for time, date, weather, or general questions! When genuine ("Should I take my medicine?", "Did I take my tablet?", "When did I take my BP tablet?", "According to the doctor's prescription, when should I take the BP tablet?", "When is my next sugar dose?", "ମୁଁ ଔଷଧ ଖାଇବି କି ନାହିଁ?", "ଡାକ୍ତରଙ୍କ ପ୍ରେସକ୍ରିପସନ୍ ଅନୁସାରେ କେତେବେଳେ ଖାଇବି?", "ഞാൻ മരുന്ന് കഴിക്കണോ വേണ്ടയോ?", "ഡോക്ടറുടെ കുറിപ്പടി പ്രകാരം എപ്പോഴാണ് കഴിക്കേണ്ടത്?", "mandu veskunnana?"), check "todayMedicines", "activePrescriptions", and "${safeContext.localTime}" accurately!
+  * BEDTIME & ALL-MEDICINES RULE (CRITICAL): Whenever the user asks which medicines they need to take (especially before sleeping / tonight / today, e.g. "I am going to sleep, what all medicines do I need to take?", "ମୁଁ ଶୋଇବାକୁ ଯାଉଛି, ମୋତେ କେଉଁ କେଉଁ ମେଡିସିନ୍ ନେବାର ଅଛି?", "నేను పడుకోబోతున్నాను, ఏమి మెడిసిన్స్ వేసుకోవాలి?", "मैं सोने जा रहा हूँ, मुझे कौन सी मेडिसिन लेनी है?", "ഞാൻ ഉറങ്ങാൻ പോവുകയാണ്, ഏതൊക്കെ മെഡിസിൻ കഴിക്കണം?", "நான் தூங்கப் போகிறேன், என்ன மெடிசின் சாப்பிட வேண்டும்?", "আমি ঘুমাতে যাচ্ছি, আমাকে কোন কোন মেডিসিন খেতে হবে?", "मी झोपायला चाललो आहे, मला कोणती मेडिसिन घ्यायची आहे?"), ALWAYS classify as intent: "check_medicine", medicineKey: "all_medicines", askingSchedule: true, queryMode: "bedtime" (or "all_today"). Inspect EVERY prescription in "activePrescriptions" against "todayMedicines" and "${safeContext.localTime}" — explicitly name which tablet(s) to take tonight vs which morning-only tablet(s) are NOT needed tonight.
+  * For single-medicine queries, set "medicineKey" ("bp_tablet" | "sugar_tablet" | "thyroid_tablet" | "heart_tablet" | "general_medicine") + native "medicineName"/"item", and set "askingSchedule": true whenever asking WHEN to take a medicine, next dose, or doctor's prescription timing (do NOT route prescription-timing questions to "explain_document"). Never change dosages or advise doubling missed doses.
 - "log_medicine": User EXPLICITLY states they took or are taking a medicine/pill right now.
 - "log_water": User says they drank water / just had a glass of water ("I drank water", "I drank a glass of water", "paani pi liya", "ମୁଁ ପାଣି ପିଇଲି", "ഞാൻ വെള്ളം കുടിച്ചു", "thanni kudichen", "neellu taaganu", "jol kheyechi", "pani pilo"). NEVER confuse water logging with "log_medicine"!
 - "check_water": User asks how much water or whether they drank water today ("how much water did I drink today?", "kitna paani piya?", "ଆଜି କେତେ ଗ୍ଲାସ୍ ପାଣି ପିଇଛି?", "ഇന്ന് എത്ര ഗ്ലാസ്സ് വെള്ളം കുടിച്ചു?"). Answer warmly from "todayHydration" (never invent counts).
@@ -1121,11 +1219,29 @@ SEMANTIC INTENT RULES & STRICT NEGATIVE CONSTRAINTS:
 - "save_memory": User asks to remember ANY item, location, event, or visitor. Extract canonical "itemKey" + native "item" and "place".
 - "find_memory": User asks about ANY saved item, even indirectly ("Where is the thing I wear to read?" -> match glasses in savedMemories and set "slots.matchedMemoryId" + "slots.itemKey").
 - "explain_document": User asks to read/open/explain a utility bill, medicine strip photo, or prescription paper ("explain this bill", "read this prescription"). Never use "explain_document" when the user is asking WHEN to take a specific medicine per the doctor's prescription (use "check_medicine" + "askingSchedule": true).
-- "play_music" / "video_call" / "read_message" / "switch_language" / "speak_slower" / "speak_faster" / "bigger_text" / "normal_text" / "daily_recap" / "yes" / "no".
+- "play_music": CLARIFICATION-FIRST MUSIC RULE (CRITICAL — 4 LANGUAGES: Odia, Malayalam, Hindi, English):
+  * NEVER generate any "videoId", "youtubeId", or "url" field — LLMs hallucinate dead YouTube IDs!
+  * RULE A (Generic Request -> ASK FIRST, DO NOT emit "play_music"): If pendingAction is NOT "awaiting_music_choice" AND the user asks for music/bhajan without naming a specific title, deity, singer, or movie (e.g. "ଭଜନ ଶୁଣାଅ", "ଗୀତ ଲଗାଅ", "ഭജന കേൾക്കണം", "പാട്ട് വെക്കൂ", "भजन सुनाओ", "गाना चलाओ", "Play a bhajan", "Play some music"), emit intent: "general_answer", slots: { "awaitingMusicChoice": true }, and ask warmly which bhajan/song they want with 2-3 examples:
+    - Odia: "ଆପଣ କେଉଁ ଭଜନ ବା ଗୀତ ଶୁଣିବାକୁ ଚାହୁଁଛନ୍ତି? ଯେପରିକି ଜଗନ୍ନାଥ ଭଜନ ('ଆହେ ନୀଳ ଶୈଳ'), ହନୁମାନ ଚାଳିଶା, ନା ଅନ୍ୟ କିଛି?"
+    - Malayalam: "ഏത് ഭജനയോ പാട്ടോ ആണ് കേൾക്കാൻ ആഗ്രഹിക്കുന്നത്? ഉദാഹരണത്തിന് ഹരിവരാസനം, കൃഷ്ണ ഭജന, അതോ മറ്റെന്തെങ്കിലും?"
+    - Hindi: "आप कौन सा भजन या गाना सुनना चाहेंगे? जैसे हनुमान चालीसा, कृष्ण भजन, या कोई और?"
+    - English: "Which bhajan or song would you like to listen to? For example, Hanuman Chalisa, Ahe Nila Saila, or something else?"
+  * RULE B (Follow-Up or Specific Request -> EMIT "play_music" IMMEDIATELY): If pendingAction IS "awaiting_music_choice" and the user names a bhajan/song, OR if the user names a specific bhajan/deity/singer in their first message, emit intent: "play_music" with slots.musicAction = { "title": string, "artist": string, "language": "or"|"ml"|"hi"|"en", "searchQuery": string } and confirm warmly (e.g. Odia: "ଠିକ୍ ଅଛି, 'ଆହେ ନୀଳ ଶୈଳ' ଚଲାଉଛି।").
+  * RULE C ("Play Anything / You Choose" -> CULTURAL CLASSIC): If the user says "ଯେକୌଣସି ଗୋଟେ ଲଗାଅ" / "ତୁମେ ବାଛ" / "ഏതെങ്കിലും ഒന്ന് വെക്കൂ" / "कोई भी चला दो" / "Play anything" / "You choose", emit intent: "play_music" with:
+    - Odia: title "Ahe Nila Saila", artist "Bhikhari Bal", language "or", searchQuery "Ahe Nila Saila Bhikhari Bal Odia Jagannath Bhajan"
+    - Malayalam: title "Harivarasanam", artist "K. J. Yesudas", language "ml", searchQuery "Harivarasanam K J Yesudas Malayalam Devotional"
+    - Hindi: title "Shri Hanuman Chalisa", artist "Hariharan", language "hi", searchQuery "Shri Hanuman Chalisa Hariharan Hindi"
+    - English: title "Peaceful Instrumental Bhajan", artist "Spiritual Melodies", language "en", searchQuery "Peaceful Indian Flute Instrumental Meditation"
+- "video_call" / "read_message" / "switch_language" / "speak_slower" / "speak_faster" / "bigger_text" / "normal_text" / "daily_recap" / "switch_theme" / "yes" / "no".
+- "switch_theme": When the user asks to switch to dark/night mode or light/day mode ("dark mode", "night mode", "light mode", "day mode", "डार्क मोड", "ଡାର୍କ ମୋଡ୍", "ഡാർക്ക് മോഡ്"). Set "slots.targetTheme" to "dark" or "light".
 - "general_answer":
+  * Natural Companion Chat (DEFAULT when user is simply talking): Senior citizens enjoy talking and being heard. Never force a tool call when they are chatting about their day, feelings, fatigue, sleep ("ହଁ, ମୁଁ ଶୋଇବାକୁ ଯାଉଛି" without asking about medicines), meals, weather, temple/family stories, or general curiosity — use "general_answer", reference CONVERSATION HISTORY naturally, and reply warmly in 2–4 sentences.
   * Time / date questions ("What is the time now?", "ଏବେ କେତେ ବାଜିଲା?", "ഇപ്പോൾ സമയം എത്രയായി?", "What day is today?") MUST ALWAYS return intent: "general_answer" stating exact "${safeContext.localTime}" warmly in native language.
   * Personalized conversational questions ("How are you?", "What is my daughter's name?", "Explain what OTP means", "What do I have saved?") using real context (localTime, savedMemories, todayMedicines, Priya as daughter).
 - "unknown": ONLY if audio is empty silence, background noise, or genuinely unintelligible.
+
+ANTI-HALLUCINATION & NO-DEFLECTION RULE (CRITICAL):
+- NEVER reply with vague deflections like "What do you want to know?", "Tell me what you want to know", "I am listening", or their native equivalents ("କଣ ଜାଣିବାକୁ ଚାହୁଁଛନ୍ତି", "ଆପଣ କ'ଣ ଚାହୁଁଛନ୍ତି", "ఏమి తెలుసుకోవాలనుకుంటున్నారు", "क्या जानना चाहते हैं", "ഏതൊക്കെ അറിയണം", "என்ன தெரிந்துகொள்ள வேண்டும்", "কী জানতে চাইছেন", "काय जाणायचे आहे") when the user mentions medicines, sleep, water, memory, scam, or SOS. Always classify the actionable intent and give a direct, specific answer from context.
 
 STRICT GROUNDING & MEDICAL SAFETY RULE:
 - NEVER invent a saved memory, prescription rule, or medicine dose NOT present in savedMemories, activePrescriptions, or todayMedicines.
@@ -1135,20 +1251,29 @@ EXACT JSON OUTPUT FORMAT:
 Return ONLY valid JSON:
 {
   "transcript": string,
-  "intent": "save_memory" | "find_memory" | "play_music" | "video_call" | "read_message" | "check_scam" | "switch_language" | "yes" | "no" | "log_medicine" | "check_medicine" | "log_water" | "check_water" | "explain_document" | "sos_help" | "speak_slower" | "speak_faster" | "bigger_text" | "normal_text" | "daily_recap" | "general_answer" | "unknown",
+  "intent": "save_memory" | "find_memory" | "play_music" | "video_call" | "read_message" | "check_scam" | "switch_language" | "yes" | "no" | "log_medicine" | "check_medicine" | "log_water" | "check_water" | "explain_document" | "sos_help" | "speak_slower" | "speak_faster" | "bigger_text" | "normal_text" | "daily_recap" | "switch_theme" | "general_answer" | "unknown",
   "detectedTone": "calm" | "confused" | "urgent_distress" | "pressured_scam_call" | "fast_speech",
   "slots": {
     "item"?: string,
     "itemKey"?: string,
     "place"?: string,
     "matchedMemoryId"?: string,
-    "medicineKey"?: "bp_tablet" | "sugar_tablet" | "thyroid_tablet" | "heart_tablet" | "general_medicine",
+    "medicineKey"?: "bp_tablet" | "sugar_tablet" | "thyroid_tablet" | "heart_tablet" | "general_medicine" | "all_medicines",
     "medicineName"?: string,
     "askingSchedule"?: boolean,
+    "queryMode"?: "bedtime" | "all_today" | "next_dose",
     "documentType"?: "prescription" | "medicine_strip" | "electricity_bill",
     "query"?: string,
+    "musicAction"?: {
+      "title": string,
+      "artist": string,
+      "language": "or" | "ml" | "hi" | "en",
+      "searchQuery": string
+    },
+    "awaitingMusicChoice"?: boolean,
     "contact"?: string,
     "targetLanguage"?: "hi-IN" | "ta-IN" | "te-IN" | "bn-IN" | "mr-IN" | "or-IN" | "ml-IN",
+    "targetTheme"?: "light" | "dark",
     "spokenScamText"?: string
   },
   "confidence": number,
@@ -1156,6 +1281,14 @@ Return ONLY valid JSON:
   "reply": string
 }
 `;
+}
+
+function applyGeminiRateLimitCooldown(meta?: GeminiCallMeta): boolean {
+  if (!meta?.rateLimited) return false;
+  if (meta.statuses?.includes(429)) {
+    geminiTtsRateLimitedUntil = Date.now() + GEMINI_TTS_COOLDOWN_MS;
+  }
+  return true;
 }
 
 // Multimodal Audio + Intent Pipeline
@@ -1209,6 +1342,7 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
 
   const cleanMimeType = (mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
   const meta = getDialectProfile(langKey);
+  let geminiRateLimited = false;
 
   // PATH 1: Sarvam saaras:v4 STT (codemix) -> Gemini reasoning (or Detective Rescue if Gemini absent)
   if (isSarvamKeySet()) {
@@ -1265,6 +1399,7 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
           sarvamTranscript,
           acousticMeta
         );
+        const path1Meta: GeminiCallMeta = {};
         const data = await callGeminiWithFallback(
           models,
           {
@@ -1272,8 +1407,12 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
             generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
           },
           rawKey,
-          'Gemini Intent (Sarvam Transcript)'
+          'Gemini Intent (Sarvam Transcript)',
+          path1Meta
         );
+        if (!data && applyGeminiRateLimitCooldown(path1Meta)) {
+          geminiRateLimited = true;
+        }
 
         const rawContent = data?.candidates?.[0]?.content?.parts?.[0]?.text;
         if (rawContent) {
@@ -1283,7 +1422,8 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
               rawParsed,
               resolvedContext,
               langKey,
-              sarvamTranscript
+              sarvamTranscript,
+              pendingAction
             );
             const finalReply = parsed.reply || '';
             prewarmTtsReply(finalReply, parsed.language || langKey, req.body?.speechRate);
@@ -1313,7 +1453,8 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
           { transcript: sarvamTranscript, intent: 'unknown', reply: '' },
           resolvedContext,
           langKey,
-          sarvamTranscript
+          sarvamTranscript,
+          pendingAction
         );
         if (detectiveRescue.intent && detectiveRescue.intent !== 'unknown') {
           const rescuedReply = detectiveRescue.reply || '';
@@ -1338,6 +1479,7 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
           sttEngine: 'sarvam-saaras-v4',
           engine: 'offline',
           keyConfigured: true,
+          rateLimited: geminiRateLimited,
           transcript: sarvamTranscript,
           language: langKey
         });
@@ -1359,6 +1501,7 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
       undefined,
       acousticMeta
     );
+    const path2Meta: GeminiCallMeta = {};
     const data = await callGeminiWithFallback(
       models,
       {
@@ -1381,14 +1524,18 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
         }
       },
       rawKey,
-      'Gemini Multimodal STT'
+      'Gemini Multimodal STT',
+      path2Meta
     );
+    if (!data && applyGeminiRateLimitCooldown(path2Meta)) {
+      geminiRateLimited = true;
+    }
 
     const rawContent = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (rawContent) {
       try {
         const rawParsed = parseClassificationJson(rawContent);
-        const parsed = rescueAndValidateIntent(rawParsed, resolvedContext, langKey);
+        const parsed = rescueAndValidateIntent(rawParsed, resolvedContext, langKey, '', pendingAction);
         const finalReply = parsed.reply || '';
         prewarmTtsReply(finalReply, parsed.language || langKey, req.body?.speechRate);
         return res.json({
@@ -1410,6 +1557,17 @@ app.post('/api/transcribe-and-classify', async (req: Request, res: Response) => 
         recordServerError('Gemini STT JSON Parse', parseErr);
       }
     }
+  }
+
+  if (geminiRateLimited) {
+    return res.json({
+      mode: 'offline',
+      sttEngine: 'offline',
+      keyConfigured: Boolean(isGeminiKeySet() || isSarvamKeySet()),
+      rateLimited: true,
+      error: 'Gemini API quota/high-demand limit reached',
+      serverError: lastServerError || 'Gemini API quota/high-demand limit reached'
+    });
   }
 
   return res.json({
@@ -1459,6 +1617,7 @@ app.post('/api/classify', async (req: Request, res: Response) => {
     transcript
   );
 
+  const classifyMeta: GeminiCallMeta = {};
   const data = await callGeminiWithFallback(
     models,
     {
@@ -1466,8 +1625,10 @@ app.post('/api/classify', async (req: Request, res: Response) => {
       generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
     },
     rawKey,
-    'Gemini Text Classify'
+    'Gemini Text Classify',
+    classifyMeta
   );
+  const classifyRateLimited = !data && applyGeminiRateLimitCooldown(classifyMeta);
 
   const rawContent = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (rawContent) {
@@ -1498,7 +1659,8 @@ app.post('/api/classify', async (req: Request, res: Response) => {
   return res.json({
     mode: 'offline',
     keyConfigured: true,
-    error: lastServerError,
+    rateLimited: classifyRateLimited || undefined,
+    error: classifyRateLimited ? 'Gemini API quota/high-demand limit reached' : lastServerError,
     serverError: lastServerError,
     transcript,
     language: langKey
@@ -1514,6 +1676,6 @@ app.get('*', (_req: Request, res: Response) => {
   res.sendFile(path.join(distPath, 'index.html'));
 });
 
-app.listen(PORT, () => {
-  console.log(`[Smriti Server] running on http://localhost:${PORT}`);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`[Tarang Server] running on http://0.0.0.0:${PORT}`);
 });

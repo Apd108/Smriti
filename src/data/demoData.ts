@@ -102,6 +102,16 @@ export const LOCALIZED_ITEM_NAMES: Record<LanguageCode, Record<string, string>> 
     phone: 'फोन',
     remote: 'रिमोट',
     documents: 'कागदपत्रे'
+  },
+  'en-IN': {
+    keys: 'Keys',
+    glasses: 'Glasses',
+    'BP tablet': 'BP Tablet',
+    bp_tablet: 'BP Tablet',
+    wallet: 'Wallet',
+    phone: 'Phone',
+    remote: 'Remote',
+    documents: 'Documents'
   }
 };
 
@@ -414,39 +424,38 @@ export interface Bhajan {
   id: string;
   title: string;
   artist: string;
-  youtubeId: string;
+  language: 'or' | 'ml' | 'hi' | 'en';
+  searchQuery: string;
 }
 
 export const CURATED_BHAJANS: Bhajan[] = [
   {
-    id: 'bhajan_1',
-    title: 'Achutam Keshavam Rama Narayanam',
-    artist: 'Lata Mangeshkar',
-    youtubeId: 'qQWw8C4hBjo'
-  },
-  {
-    id: 'bhajan_2',
-    title: 'Kabhi Ram Banke Kabhi Shyam Banke',
-    artist: 'Kishore Kumar / Classic',
-    youtubeId: 'a3dC9aB5rYw'
-  },
-  {
-    id: 'bhajan_3',
-    title: 'Venkateswara Suprabhatam',
-    artist: 'M. S. Subbulakshmi',
-    youtubeId: 'yF5WvQ3m5pA'
-  },
-  {
-    id: 'bhajan_4',
+    id: 'bhajan_or_classic',
     title: 'Ahe Nila Saila',
-    artist: 'Bhikhari Bal / Odia Classic',
-    youtubeId: 'qf4J4n1jEa0'
+    artist: 'Bhikhari Bal',
+    language: 'or',
+    searchQuery: 'Ahe Nila Saila Bhikhari Bal Odia Jagannath Bhajan'
   },
   {
-    id: 'bhajan_5',
+    id: 'bhajan_ml_classic',
     title: 'Harivarasanam',
-    artist: 'K. J. Yesudas / Malayalam Classic',
-    youtubeId: 'S-7o1sL5Q6k'
+    artist: 'K. J. Yesudas',
+    language: 'ml',
+    searchQuery: 'Harivarasanam K J Yesudas Malayalam Devotional'
+  },
+  {
+    id: 'bhajan_hi_classic',
+    title: 'Shri Hanuman Chalisa',
+    artist: 'Hariharan',
+    language: 'hi',
+    searchQuery: 'Shri Hanuman Chalisa Hariharan Hindi'
+  },
+  {
+    id: 'bhajan_en_classic',
+    title: 'Peaceful Instrumental Bhajan',
+    artist: 'Spiritual Melodies',
+    language: 'en',
+    searchQuery: 'Peaceful Indian Flute Instrumental Meditation'
   }
 ];
 
@@ -469,7 +478,8 @@ export const CAREGIVER_REMINDERS: CaregiverReminderPreset[] = [
       'ta-IN': 'அம்மா, பிரியா நினைவூட்டுகிறாள்: தயவுசெய்து காலை உணவுக்குப் பிறகு பிபி மாத்திரையைச் சாப்பிடுங்கள்.',
       'te-IN': 'అమ్మా, ప్రియా గుర్తు చేస్తోంది: దయచేసి టిఫిన్ తర్వాత మీ బీపీ మాత్ర సమయానికి వేసుకోండి.',
       'bn-IN': 'মা, প্রিয়া মনে করিয়ে দিয়েছে: জলখাবারের পর দয়া করে সময়মতো বিপির ওষুধ খেয়ে নিও।',
-      'mr-IN': 'आई, प्रियाने आठवण करून दिली आहे: कृपया नाश्त्यानंतर बीपीची गोळी वेळेवर घे.'
+      'mr-IN': 'आई, प्रियाने आठवण करून दिली आहे: कृपया नाश्त्यानंतर बीपीची गोळी वेळेवर घे.',
+      'en-IN': 'Maa, Priya reminded you: please take your BP tablet on time after breakfast.'
     }
   },
   {
@@ -483,7 +493,8 @@ export const CAREGIVER_REMINDERS: CaregiverReminderPreset[] = [
       'ta-IN': 'அம்மா, சாப்பிட்ட பிறகு சர்க்கரை மாத்திரை சாப்பிட மறக்காதீர்கள் என பிரியா சொல்கிறாள்.',
       'te-IN': 'అమ్మా, భోజనం తర్వాత షుగర్ మందు వేసుకోవడం మర్చిపోవద్దని ప్రియా చెప్పింది.',
       'bn-IN': 'মা, প্রিয়া বলছে খাওয়ার পর সুগারের ওষুধ খেতে ভুলো না।',
-      'mr-IN': 'आई, प्रिया म्हणतेय की जेवणानंतर शुगरची गोळी घ्यायला विसरू नकोस.'
+      'mr-IN': 'आई, प्रिया म्हणतेय की जेवणानंतर शुगरची गोळी घ्यायला विसरू नकोस.',
+      'en-IN': 'Maa, Priya says please do not forget to take your sugar tablet after meals.'
     }
   },
   {
@@ -496,7 +507,8 @@ export const CAREGIVER_REMINDERS: CaregiverReminderPreset[] = [
       'ta-IN': 'அம்மா, பிரியா அன்புடன் சொல்கிறாள்: இப்போது ஒரு டம்ளர் தண்ணீர் குடியுங்கள்.',
       'te-IN': 'అమ్మా, ప్రియా ప్రేమగా చెప్పింది: ఇప్పుడు ఒక గ్లాసు మంచి నీళ్ళు తాగండి.',
       'bn-IN': 'মা, প্রিয়া ভালোবাসা জানিয়ে বলেছে: এখনই এক গ্লাস জল খেয়ে নাও।',
-      'mr-IN': 'आई, प्रियाने प्रेमाने सांगितले आहे: आत्ता एक ग्लास पाणी पिऊन घे.'
+      'mr-IN': 'आई, प्रियाने प्रेमाने सांगितले आहे: आत्ता एक ग्लास पाणी पिऊन घे.',
+      'en-IN': 'Maa, Priya sent a gentle reminder: please drink a glass of water now.'
     }
   },
   {
@@ -509,7 +521,8 @@ export const CAREGIVER_REMINDERS: CaregiverReminderPreset[] = [
       'ta-IN': 'அம்மா, பிரியா மாலை 7 மணிக்கு உங்களுக்கு வீடியோ கால் செய்வாள். ஓய்வெடுங்கள்.',
       'te-IN': 'అమ్మా, ప్రియా సాయంత్రం 7 గంటలకు వీడియో కాల్ చేస్తుంది. విశ్రాంతి తీసుకోండి.',
       'bn-IN': 'মা, প্রিয়া সন্ধ্যা ৭টায় তোমাকে ভিডিও কল করবে। তুমি একটু বিশ্রাম নাও।',
-      'mr-IN': 'आई, प्रिया संध्याकाळी ७ वाजता तुला व्हिडिओ कॉल करेल. विश्रांती घे.'
+      'mr-IN': 'आई, प्रिया संध्याकाळी ७ वाजता तुला व्हिडिओ कॉल करेल. विश्रांती घे.',
+      'en-IN': 'Maa, Priya will video call you at 7 PM this evening. Take some rest.'
     }
   }
 ];

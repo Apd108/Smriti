@@ -1,41 +1,58 @@
-# Smriti — Voice-First Companion for Indian Seniors (60+)
+# Tarang — Voice-First Daily & Safety Companion for Indian Seniors
 
-Smriti is a calm-tech, voice-first progressive web companion built for Indian senior citizens living independently with weak eyesight, shaky hands, and mild memory loss — featuring a live family safety bridge for caregivers.
-
-## Key Capabilities
-- **7 Native Indian Languages**: Full voice & native-script UI in **हिन्दी (Hindi)**, **தமிழ் (Tamil)**, **తెలుగు (Telugu)**, **বাংলা (Bengali)**, **मराठी (Marathi)**, **ଓଡ଼ିଆ (Odia)**, and **മലയാളം (Malayalam)**.
-- **Voice Memory Vault (IndexedDB Audio Playback)**: Saves spoken locations (*"Chaabi drawer mein hai"*) with Yes/No confirmation and replays the senior's **own recorded voice clip** on recall.
-- **Double-Dose Medicine Guardian + Two-Way Priya Bridge**:
-  - Logs daily medicines (`bp_tablet`, `sugar_tablet`, `thyroid_tablet`, `heart_tablet`, `general_medicine`) and prevents accidental repeat doses within 6 hours by vibrating, playing an urgent native warning + Maa's earlier recording, and alerting Priya.
-  - Collapsible **Priya's Phone** drawer includes today's medicine status tracker, 4 one-tap gentle voice reminder chips to Maa's screen, and a live safety/activity feed.
-- **Voice-First Prescription, Bill & Medicine Strip Explainer (`/api/explain-document`)**:
-  - Supports real camera/photo uploads (`GEMINI_API_KEY`) plus **3 realistic Indian sample documents** (*Amlong-5 Medicine Strip*, *Dr. Mohanty Rx Prescription*, *TPCODL/BESCOM Electricity Bill*) that work completely offline too.
-- **Mother-Tongue Scam Shield**: Analyzes suspicious SMS messages with high-contrast red/amber/green overlays, native spoken warnings, and real-time caregiver alerts.
-- **Calm Voice SOS**: Instant distress detection (*"I fell"*, *"feeling dizzy"*, *"ମୋତେ ଭଲ ଲାଗୁନି"*, *"തല കറങ്ങുന്നു"*) triggers Priya alert + calm high-contrast SOS screen with giant dial links (`Call Priya`, `108 Ambulance`, `Cancel SOS`).
-- **Voice-Controlled Accessibility & Daily Recap**: Say *"Speak slower"*, *"Make text bigger"*, or *"What did I tell you today?"* with persisted preferences, Web Audio earcon chimes, and an in-memory server LRU TTS cache (`X-TTS-Cache: HIT/MISS`).
+**Tarang** is a calm-tech, voice-first progressive web companion built for Indian senior citizens (60+) living independently with weak eyesight, shaky hands, and mild memory loss — featuring a live family safety bridge for caregivers.
 
 ---
 
-## Quick Start (One-Command Docker — Zero API Keys Needed!)
+## Quick Start with Docker Compose (Zero-Key Ready)
+
+Tarang boots cleanly out-of-the-box with **no `.env` file and zero API keys**:
 
 ```bash
+git clone <your-repo-url>
+cd Tarang
 docker compose up --build
 ```
 
 Open `http://localhost:3000`.
-
-### Zero-Key Offline Mode vs Cloud AI Mode
-- **Zero-Key Offline Mode (no `.env` or API keys)**: Boots cleanly on port `3000`. Uses built-in multilingual offline NLP (`offlineNlp.ts`), heuristic scam scoring, pre-localized Indian sample documents (`medicine_strip`, `prescription`, `electricity_bill`), browser speech fallback (strictly matching device voices only), and Edge/Google TTS where available.
-- **Cloud AI Mode**: Add keys to `.env` (see `.env.example`):
-  - `GEMINI_API_KEY`: Enables Gemini multimodal audio STT (`gemini-audio`), Gemini 3.8 Native TTS (`gemini-3.8-tts`), Gemini scam analysis, and custom photo reading for prescriptions/bills.
-  - `SARVAM_API_KEY` *(optional)*: Enables Sarvam AI `saaras:v4` codemix STT and `bulbul:v3` native TTS (`od-IN` / Indic voices).
+- **Demo Login:** Mobile `9876543210`, OTP `1111` (one-tap quick-fill helpers included on screen).
 
 ---
 
-## Judge Quick-Test Flows
-1. Tap **Demo Data** in the top bar to load localized memories + a morning BP tablet logged ~2 hours ago.
-2. Open the bottom 3-tab dock (**Priya's Phone**, **Test Inbox**, **Demo Docs**):
-   - Try **Demo Docs** → tap *Amlong-5 Medicine Strip* → hear spoken native explanation → tap **Log This Medicine Now** to test the **Double-Dose Guardian** warning & earlier audio/time recall.
-   - Try **Priya's Phone** → tap *Send BP Reminder* to watch a live gentle reminder arrive on Maa's screen.
-   - Try **Test Inbox** → select the SBI KYC SMS → tap the mic and say *"Check this message"*.
-   - Triple-tap the **Smriti** logo anytime to open the **Hidden System Inspector** (STT/TTS engines, `X-TTS-Cache` HIT/MISS, confidence, slots, speech rate, large text, and data reset).
+## Local Development Setup
+
+```bash
+npm install
+cp .env.example .env
+npm run build && npm start
+```
+
+Or run frontend + backend in watch mode:
+
+```bash
+npm run dev:all
+```
+
+---
+
+## Environment Variables & API Keys
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `PORT` | No | `3000` | HTTP port bound on `0.0.0.0` for Express + built Vite `dist/` bundle |
+| `GEMINI_API_KEY` | No | *(empty)* | Enables live Gemini multimodal speech-to-intent, document OCR, and neural TTS. When omitted, Tarang falls back deterministically to its built-in 7-language offline NLU & Edge/Browser TTS. |
+| `SARVAM_API_KEY` | No | *(empty)* | Optional regional Indian STT (`saaras:v4`) & voice enhancement (`bulbul:v3`) |
+| `VITE_YOUTUBE_API_KEY` | No | *(empty)* | Optional YouTube Data API v3 key for embedded bhajan resolution with `onError` auto-recovery |
+
+---
+
+## Architecture & Resilience Overview
+
+- **8-Language Native Support:** Full voice & native-script UI across **हिन्दी (`hi-IN`)**, **ଓଡ଼ିଆ (`or-IN`)**, **తెలుగు (`te-IN`)**, **മലയാളം (`ml-IN`)**, **தமிழ் (`ta-IN`)**, **বাংলা (`bn-IN`)**, **मराठी (`mr-IN`)**, and **English (`en-IN`)**, with Warm Heritage (Light) and Warm Obsidian (Dark) themes plus `.ultra-large` accessibility mode.
+- **Local-First IndexedDB Storage:** Voice memories (raw `ArrayBuffer` + `Blob` cache), daily medicine dose logs, prescription schedules, and hydration tracking persist locally in IndexedDB.
+- **Tiered AI Failover:** Cloud classification cascades cleanly across `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3.5-flash-lite` → deterministic `detective.ts` rescue & client `offlineNlp.ts`.
+- **Own-Voice Memory Recall:** Saves spoken locations (*"Chaabi drawer mein hai"*) with Yes/No confirmation and replays the senior's **own recorded voice clip** on recall.
+- **7-Language Bedtime & Double-Dose Medicine Guardian:** Evaluates active prescriptions (`1-0-0`, `1-0-1`, `0-0-1`, `1-1-1`) against today's logs for bedtime/daily queries (`evaluateFullPrescriptionSchedule`) and blocks accidental double-dosing within 6 hours.
+- **Zero-Recall Caregiver Voice Nudge:** From **Priya's Phone**, caregivers can send an incoming **Evening Medicine Check-In** or **Hydration / Hello Nudge** that speaks aloud on Maa's screen in her active language with one-tap voice reply.
+- **Vernacular Scam Shield & Calm SOS:** Analyzes suspicious SMS/calls for Digital Arrest, KYC, and OTP traps with high-contrast alerts, and triggers instant **Calm SOS** (`Call Priya`, `108 Ambulance`, `Cancel SOS`) on distress phrases.
+- **Judge Quick-Test:** Triple-tap the **Tarang** wordmark in the header anytime to open the **System Inspector**, or tap **Demo** to seed localized sample memories, prescriptions, and medicine logs.

@@ -1,0 +1,56 @@
+name: Docker Zero-Key Verify
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  docker-zero-key:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify no .env file is committed
+        run: |
+          if [ -f .env ]; then
+            echo "Error: .env file must not be present in repository"
+            exit 1
+          fi
+
+      - name: Build and boot Docker Compose without API keys
+        run: docker compose up --build -d
+
+      - name: Wait for health and index endpoints (HTTP 200)
+        run: |
+          for i in $(seq 1 30); do
+            health_code=$(curl -s -o /tmp/health.json -w "%{http_code}" http://localhost:3000/api/health || echo "000")
+            index_code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/ || echo "000")
+            if [ "$health_code" = "200" ] && [ "$index_code" = "200" ]; then
+              cat /tmp/health.json
+              grep -q '"ok":true' /tmp/health.json
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Server failed to become healthy in time (health=$health_code index=$index_code)"
+          docker compose logs
+          exit 1
+
+      - name: Smoke test offline Scam Check endpoint
+        run: |
+          resp=$(curl -sS -w "\n%{http_code}" -X POST http://localhost:3000/api/scam-check \
+            -H "Content-Type: application/json" \
+            -d '{"message":{"id":"ci_1","sender":"VK-SBIAlert","text":"URGENT! Your SBI KYC expired today. Click bit.ly/sbi-kyc and share OTP within 10 minutes to avoid block.","timeLabel":"Now","category":"fake_kyc"},"language":"hi-IN"}')
+          code=$(echo "$resp" | tail -n1)
+          body=$(echo "$resp" | head -n -1)
+          echo "Scam check HTTP $code: $body"
+          [ "$code" = "200" ]
+          echo "$body" | grep -q '"verdict":"SCAM"'
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: docker compose down -v

@@ -79,7 +79,8 @@ export async function checkScam(
     'ta-IN': 'சர்வருடன் இணைய முடியவில்லை.',
     'te-IN': 'సర్వర్‌తో కనెక్ట్ కాలేకపోయాము.',
     'bn-IN': 'সার্ভারের সাথে সংযোগ করা যায়নি।',
-    'mr-IN': 'सर्व्हरशी संपर्क होऊ शकला नाही.'
+    'mr-IN': 'सर्व्हरशी संपर्क होऊ शकला नाही.',
+    'en-IN': 'Could not reach the server.'
   };
   const offlineFallbackReply: Record<LanguageCode, string> = {
     'ml-IN': 'ഇപ്പോൾ പരിശോധിക്കാൻ കഴിയുന്നില്ല. ഒന്നും പങ്കുവെക്കരുത്.',
@@ -88,7 +89,8 @@ export async function checkScam(
     'ta-IN': 'இப்போது சரிபார்க்க முடியவில்லை. எதையும் பகிராதீர்கள்.',
     'te-IN': 'ఇప్పుడు చెక్ చేయలేకపోతున్నాము. ఏ సమాచారం పంచుకోవద్దు.',
     'bn-IN': 'এখন যাচাই করা যাচ্ছে না। কাউকে কোনো তথ্য দেবেন না।',
-    'mr-IN': 'आत्ता तपासता येत नाही. कोणतीही माहिती शेअर करू नका.'
+    'mr-IN': 'आत्ता तपासता येत नाही. कोणतीही माहिती शेअर करू नका.',
+    'en-IN': 'Unable to check right now. Please do not share any OTP or personal details.'
   };
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -187,7 +189,7 @@ export async function transcribeAndClassify(
   speechRate?: SpeechRatePref
 ): Promise<ClassificationResult | null> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   try {
     const audioBase64 = await blobToBase64(audioBlob);
@@ -210,9 +212,9 @@ export async function transcribeAndClassify(
     });
     clearTimeout(timeoutId);
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data.mode === 'gemini' && data.intent) {
+    if (res.ok || res.status === 429 || res.status === 503) {
+      const data = await res.json().catch(() => null);
+      if (data?.mode === 'gemini' && data.intent) {
         return {
           intent: data.intent,
           slots: data.slots || {},
@@ -229,17 +231,19 @@ export async function transcribeAndClassify(
         };
       }
 
-      if (data.mode === 'sarvam-transcript' && data.transcript) {
+      if (data?.mode === 'sarvam-transcript' && data.transcript) {
         const offlineRes = classifyOffline(data.transcript, language);
         return {
           ...offlineRes,
           sttEngine: data.sttEngine || 'sarvam-saaras-v4',
           keyConfigured: true,
+          rateLimited: Boolean(data.rateLimited),
           transcript: data.transcript
         };
       }
 
-      if (data.error || data.serverError) {
+      if (data && (data.rateLimited || data.error || data.serverError)) {
+        const isQuota = Boolean(data.rateLimited || res.status === 429 || res.status === 503);
         return {
           intent: 'unknown',
           slots: {},
@@ -249,8 +253,28 @@ export async function transcribeAndClassify(
           engine: 'offline',
           sttEngine: data.sttEngine || 'offline',
           keyConfigured: Boolean(data.keyConfigured),
-          error: data.serverError || data.error,
+          rateLimited: isQuota,
+          error:
+            data.serverError ||
+            data.error ||
+            (isQuota ? 'Gemini API quota/high-demand limit reached' : undefined),
           serverError: data.serverError || data.error
+        };
+      }
+
+      if (res.status === 429 || res.status === 503) {
+        return {
+          intent: 'unknown',
+          slots: {},
+          confidence: 0,
+          language,
+          reply: '',
+          engine: 'offline',
+          sttEngine: 'offline',
+          keyConfigured: true,
+          rateLimited: true,
+          error: 'Gemini API quota/high-demand limit reached',
+          serverError: 'Gemini API quota/high-demand limit reached'
         };
       }
     }
