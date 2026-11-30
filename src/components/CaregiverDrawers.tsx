@@ -334,7 +334,9 @@ export const CaregiverDrawers: React.FC<Props> = ({
 
               <div className="hydration-interval-row">
                 <span className="hydration-summary-text">
-                  Today: {todayHydration.todayCount} / {todayHydration.targetGlasses} glasses
+                  {todayHydration.lastDrankAt
+                    ? `Last water: ${formatShortTime(todayHydration.lastDrankAt)}`
+                    : 'Gentle reminders active'}
                 </span>
                 <div className="hydration-segmented" role="group" aria-label="Reminder interval">
                   {[

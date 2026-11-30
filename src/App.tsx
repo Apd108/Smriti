@@ -45,6 +45,7 @@ import {
   stopSpeaking
 } from './lib/voice';
 import {
+  canonicalToItemKey,
   clearAllMemories,
   clearHydrationLogs,
   clearMedicineLogs,
@@ -52,6 +53,7 @@ import {
   findMemory,
   getAllMemories,
   getAllPrescriptionRules,
+  getCanonicalItem,
   getHydrationSettings,
   getLastMedicineDose,
   getMedicineDisplayName,
@@ -68,7 +70,8 @@ import {
   seedDemoHydration,
   seedDemoMedicineLogs,
   seedDemoMemories,
-  seedDemoPrescriptions
+  seedDemoPrescriptions,
+  sortMemoriesByPriority
 } from './lib/memoryDb';
 import {
   computeNextDose,
@@ -87,7 +90,7 @@ import {
   explainDocument,
   transcribeAndClassify
 } from './lib/api';
-import { classifyOffline } from './lib/offlineNlp';
+import { classifyOffline, parseMemoryItemAndPlace } from './lib/offlineNlp';
 import { playAlertChime, playSuccessChime, playWaterChime } from './lib/earcons';
 import { SampleDocumentArtwork } from './components/SampleDocumentArtwork';
 import { CaregiverDrawers } from './components/CaregiverDrawers';
@@ -382,6 +385,8 @@ export const App: React.FC = () => {
   const [showLanguageOverlay, setShowLanguageOverlay] = useState<boolean>(false);
   const [showLanguageMenu, setShowLanguageMenu] = useState<boolean>(false);
   const [showHintsDrawer, setShowHintsDrawer] = useState<boolean>(false);
+  const [showQuickTypeInput, setShowQuickTypeInput] = useState<boolean>(false);
+  const [quickTypeText, setQuickTypeText] = useState<string>('');
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -520,9 +525,86 @@ export const App: React.FC = () => {
     lastDrankAt: null,
     targetGlasses: 8
   });
+const GENTLE_WATER_REMINDERS: Record<LanguageCode, string[]> = {
+  'en-IN': [
+    "Maa, take a gentle sip of water whenever you're comfortable.",
+    "It's been a little while—would you like a glass of water now?",
+    'A quick sip of water keeps you fresh, Maa.',
+    'Whenever you feel ready, please have a little water, Maa.'
+  ],
+  'or-IN': [
+    'ମାଆ, ଧୀରେ ଧୀରେ ଟିକେ ପାଣି ପିଇଦିଅନ୍ତୁ।',
+    'ବହୁତ ସମୟ ହେଲାଣି—ଏବେ ଗୋଟିଏ ଗ୍ଲାସ୍ ପାଣି ପିଇବେ କି?',
+    'ଟିକେ ପାଣି ପିଇଦେଲେ ଭଲ ଲାଗିବ, ମାଆ।',
+    'ଆପଣଙ୍କ ସୁବିଧା ଅନୁସାରେ ଟିକେ ପାଣି ପିଇନିଅନ୍ତୁ, ମାଆ।'
+  ],
+  'hi-IN': [
+    'माँ, आराम से थोड़ा पानी पी लीजिए।',
+    'काफ़ी देर हो गई है—अभी एक गिलास पानी पिएँगी?',
+    'थोड़ा पानी पी लें माँ, अच्छा लगेगा।',
+    'जब मन करे माँ, एक घूँट ताज़ा पानी पी लीजिए।'
+  ],
+  'te-IN': [
+    'అమ్మా, మీకు వీలైనప్పుడు కొంచెం నీళ్ళు తాగండి.',
+    'చాలా సేపైంది—ఇప్పుడు ఒక గ్లాసు నీళ్ళు తాగుతారా అమ్మా?',
+    'కొంచెం నీళ్ళు తాగితే హాయిగా ఉంటుంది అమ్మా.',
+    'అమ్మా, మెల్లగా ఒక గుక్క మంచినీళ్ళు తాగండి.'
+  ],
+  'ml-IN': [
+    'അമ്മേ, സൗകര്യപ്പെടുമ്പോൾ അല്പം വെള്ളം കുടിക്കൂ.',
+    'കുറച്ചു സമയമായി—ഇപ്പോൾ ഒരു ഗ്ലാസ് വെള്ളം കുടിക്കാമോ അമ്മേ?',
+    'അല്പം വെള്ളം കുടിച്ചാൽ നല്ല ഉന്മേഷം തോന്നും അമ്മേ.',
+    'അമ്മേ, പതുക്കെ ഒരിറക്ക് വെള്ളം കുടിക്കൂ.'
+  ],
+  'ta-IN': [
+    'அம்மா, சௌகரியமாக இருக்கும்போது கொஞ்சம் தண்ணீர் குடியுங்கள்.',
+    'சற்று நேரமாகிவிட்டது—இப்போது ஒரு கிளாஸ் தண்ணீர் குடிக்கலாமா அம்மா?',
+    'கொஞ்சம் தண்ணீர் குடித்தால் புத்துணர்ச்சியாக இருக்கும் அம்மா.',
+    'அம்மா, மெதுவாக ஒரு மிடறு தண்ணீர் குடியுங்கள்.'
+  ],
+  'bn-IN': [
+    'মা, আরাম করে একটু জল খেয়ে নিন।',
+    'অনেকক্ষণ হয়েছে—এখন একটু জল খাবেন মা?',
+    'একটু জল খেলে ভালো লাগবে, মা।',
+    'মা, আপনার সুবিধামতো একটু জল খেয়ে নিন।'
+  ],
+  'mr-IN': [
+    'आई, सवडीने थोडे पाणी पिऊन घ्या.',
+    'बराच वेळ झाला आहे—आता थोडे पाणी पिणार का आई?',
+    'थोडं पाणी प्यायल्याने छान ताजंतवानं वाटेल, आई.',
+    'आई, आरामात एखादा घोट पाणी पिऊन घ्या.'
+  ]
+};
+
+const GENTLE_WATER_LOGGED_REPLIES: Record<LanguageCode, string> = {
+  'en-IN': "Okay Maa, I've noted that you drank water. Well done!",
+  'or-IN': 'ଠିକ୍ ଅଛି ମାଆ, ଆପଣ ପାଣି ପିଇଛନ୍ତି ବୋଲି ମୁଁ ମନେ ରଖିଲି। ବହୁତ ଭଲ!',
+  'hi-IN': 'ठीक है माँ, मैंने ध्यान रख लिया कि आपने पानी पी लिया। बहुत अच्छा!',
+  'te-IN': 'సరే అమ్మా, మీరు నీళ్ళు తాగారని గుర్తుంచుకున్నాను. చాలా మంచిది!',
+  'ml-IN': 'ശരി അമ്മേ, അമ്മ വെള്ളം കുടിച്ചതായി ഞാൻ ഓർത്തു വെച്ചു. വളരെ നല്ലത്!',
+  'ta-IN': 'சரி அம்மா, நீங்கள் தண்ணீர் குடித்ததைப் பதிவு செய்துவிட்டேன். மிகவும் நல்லது!',
+  'bn-IN': 'ঠিক আছে মা, আপনি জল খেয়েছেন তা মনে রাখলাম। খুব ভালো!',
+  'mr-IN': 'ठीक आहे आई, तुम्ही पाणी प्यायल्याची नोंद केली आहे. खूप छान!'
+};
+
+const HYDRATION_PILL_LABELS: Record<LanguageCode, string> = {
+  'en-IN': 'Hydration',
+  'or-IN': 'ପାଣି ମନେପକାଇବା',
+  'hi-IN': 'पानी की याद',
+  'te-IN': 'నీటి గుర్తు',
+  'ml-IN': 'വെള്ളം കുടിക്കൂ',
+  'ta-IN': 'தண்ணீர் நினைவூட்டல்',
+  'bn-IN': 'জলের মনে করানো',
+  'mr-IN': 'पाण्याची आठवण'
+};
+
+function pickRandomWaterReminder(language: LanguageCode): string {
+  const pool = GENTLE_WATER_REMINDERS[language] || GENTLE_WATER_REMINDERS['en-IN'];
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
   const [waterReminderCard, setWaterReminderCard] = useState<{
-    count: number;
-    target: number;
+    message: string;
   } | null>(null);
   const sessionStartAtRef = useRef<number>(Date.now());
   const waterSnoozeUntilRef = useRef<number>(0);
@@ -1282,15 +1364,16 @@ export const App: React.FC = () => {
       const fresh = await getTodayHydration();
       setTodayHydration(fresh);
       todayHydrationRef.current = fresh;
-      setWaterReminderCard({ count: fresh.todayCount, target: fresh.targetGlasses });
+      const reminderText = pickRandomWaterReminder(language);
+      setWaterReminderCard({ message: reminderText });
       playWaterChime();
-      speakAssistant(langConfig.waterReminderPrompt);
+      speakAssistant(reminderText);
     },
     [
       clearActiveCards,
       clearPromptTimers,
       clearSnoozeTimer,
-      langConfig.waterReminderPrompt,
+      language,
       speakAssistant
     ]
   );
@@ -1310,16 +1393,23 @@ export const App: React.FC = () => {
     pendingDueWaterRef.current = false;
     clearActiveCards();
 
-    const res = await logWaterGlass(1);
+    await logWaterGlass(1);
     await refreshCounts();
     playSuccessChime();
-    const target = todayHydrationRef.current.targetGlasses || 8;
-    const msg = langConfig.waterLoggedTemplate(res.todayCount, target);
-    setWaterReminderCard({ count: res.todayCount, target });
-    speakAssistant(msg);
+    setWaterReminderCard(null);
+    const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    pushFamilyAlert({
+      id: 'alert_water_' + Date.now(),
+      timestamp: timeNow,
+      severity: 'MED_TAKEN',
+      messagePreview: 'Maa drank water',
+      note: 'Maa drank water'
+    });
+    const ack = GENTLE_WATER_LOGGED_REPLIES[language] || GENTLE_WATER_LOGGED_REPLIES['en-IN'];
+    speakAssistant(ack);
     setDebugInfo((prev) => ({
       ...prev,
-      lastEvent: `Water logged: ${res.todayCount}/${target} glasses`
+      lastEvent: 'Maa drank water'
     }));
   };
 
@@ -1329,13 +1419,11 @@ export const App: React.FC = () => {
     const summary = await getTodayHydration();
     setTodayHydration(summary);
     todayHydrationRef.current = summary;
-    const lastDesc = summary.lastDrankAt
-      ? formatClockAndAgo(summary.lastDrankAt, language)
-      : null;
-    setWaterReminderCard({ count: summary.todayCount, target: summary.targetGlasses });
-    speakAssistant(
-      langConfig.waterCheckTemplate(summary.todayCount, summary.targetGlasses, lastDesc)
-    );
+    const msg = summary.lastDrankAt
+      ? `${langConfig.waterShortLabel}: ${formatClockAndAgo(summary.lastDrankAt, language)}`
+      : pickRandomWaterReminder(language);
+    setWaterReminderCard({ message: msg });
+    speakAssistant(msg);
   };
 
   const handleSnoozeWater = () => {
@@ -1644,14 +1732,17 @@ export const App: React.FC = () => {
             .map((d) => `${d.displayName} (${formatClockAndAgo(d.takenAt, language)})`)
             .join(', ')
         : '0';
-    const waterLine = langConfig.waterDailyRecapLine(
-      hydration.todayCount,
-      hydration.targetGlasses
-    );
+    const waterLine = hydration.lastDrankAt
+      ? `${langConfig.waterShortLabel}: ${formatClockAndAgo(hydration.lastDrankAt, language)}`
+      : '';
     const spoken =
       mems.length === 0 && meds.length === 0
-        ? `${waterLine}।`
-        : `${langConfig.dailyRecapTemplate(memSummary, medSummary)} ${waterLine}।`;
+        ? waterLine
+          ? `${waterLine}।`
+          : langConfig.dailyRecapEmpty
+        : waterLine
+        ? `${langConfig.dailyRecapTemplate(memSummary, medSummary)} ${waterLine}।`
+        : `${langConfig.dailyRecapTemplate(memSummary, medSummary)}`;
     setDailyRecapData({ memories: mems, medLogs: meds, hydration, spokenText: spoken });
     speakAssistant(spoken);
   };
@@ -1789,13 +1880,17 @@ export const App: React.FC = () => {
     if (!pendingMemory) return;
     clearPromptTimers();
     try {
+      const normalizedItemKey = canonicalToItemKey(
+        getCanonicalItem(pendingMemory.itemKey || pendingMemory.item)
+      );
       const saved = await saveMemory({
-        itemKey: pendingMemory.itemKey,
+        itemKey: normalizedItemKey,
         item: pendingMemory.item,
         place: pendingMemory.place,
         transcript: pendingMemory.transcript,
         audioBlob: pendingMemory.capturedAudioBlob,
-        language
+        language,
+        isDemo: false
       });
       const clipBytes = saved.audioBlob instanceof Blob ? saved.audioBlob.size : 0;
       const hasAudio = clipBytes > 0;
@@ -1935,8 +2030,35 @@ export const App: React.FC = () => {
     });
     const cloudContext = await buildCloudContext(freshLocalTime);
     const effectiveCloudReady = cloudVoiceReadyRef.current || cloudVoiceReady;
+    const trimmedBrowserTranscript = browserTranscript.trim();
 
-    if (effectiveCloudReady && audioBlob) {
+    // HYBRID INSTANT STT: Use transcript captured by browser SpeechRecognition (or /api/transcribe for or-IN)
+    if (trimmedBrowserTranscript.length > 0) {
+      setLiveTranscript(trimmedBrowserTranscript);
+      if (effectiveCloudReady) {
+        classificationResult = await classifyIntent(
+          trimmedBrowserTranscript,
+          language,
+          Boolean(
+            pendingMemory ||
+              pendingMedicine ||
+              pendingCallContact ||
+              pendingReadAgain ||
+              pendingMusicChoice
+          ),
+          cloudContext
+
+        );
+      } else {
+        classificationResult = {
+          ...classifyOffline(trimmedBrowserTranscript, language, pendingMusicChoice),
+          sttEngine: 'browser-stt',
+          keyConfigured: false
+        };
+      }
+      finalTranscript = classificationResult?.transcript || trimmedBrowserTranscript;
+    } else if (effectiveCloudReady && audioBlob) {
+      // Fallback to /api/transcribe-and-classify (4.5s timeout) only when browser STT returned empty
       setAssistantText(langConfig.oneMoment);
       const cloudResult = await transcribeAndClassify(
         audioBlob,
@@ -2293,11 +2415,16 @@ export const App: React.FC = () => {
         clearActiveCards();
         const matchedId = classificationResult.slots.matchedMemoryId;
         if (matchedId) {
-          const allMems = await getAllMemories();
+          const allMems = sortMemoriesByPriority(await getAllMemories());
           const exactRecord = allMems.find((m) => m.id === matchedId);
           if (exactRecord) {
-            playRecallAudio(exactRecord);
-            appendTurn(finalTranscript, `${exactRecord.item}: ${exactRecord.place}`);
+            const exactCanonical = getCanonicalItem(exactRecord.itemKey || exactRecord.item);
+            const prioritizedRecord =
+              allMems.find(
+                (m) => getCanonicalItem(m.itemKey || m.item) === exactCanonical
+              ) || exactRecord;
+            playRecallAudio(prioritizedRecord);
+            appendTurn(finalTranscript, `${prioritizedRecord.item}: ${prioritizedRecord.place}`);
             setConsecutiveFailures(0);
             break;
           }
@@ -2309,12 +2436,13 @@ export const App: React.FC = () => {
           classificationResult.slots.query ||
           finalTranscript;
         const result = await findMemory(query, itemKey);
+        const sortedMatches = sortMemoriesByPriority(result.matches);
 
-        if (result.matches.length === 1 || (result.exact && result.matches.length > 0)) {
-          playRecallAudio(result.matches[0]);
-          appendTurn(finalTranscript, `${result.matches[0].item}: ${result.matches[0].place}`);
-        } else if (result.matches.length > 1) {
-          setAmbiguousMatches(result.matches);
+        if (sortedMatches.length === 1 || (result.exact && sortedMatches.length > 0)) {
+          playRecallAudio(sortedMatches[0]);
+          appendTurn(finalTranscript, `${sortedMatches[0].item}: ${sortedMatches[0].place}`);
+        } else if (sortedMatches.length > 1) {
+          setAmbiguousMatches(sortedMatches);
           speakAssistant(langConfig.whichItemQuestion);
         } else {
           speakAssistant(langConfig.notFoundMemory);
@@ -2763,14 +2891,14 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="glance-cell"
-            onClick={() => void handleCheckWaterTrigger()}
+            onClick={() => void triggerWaterReminderCard(true)}
           >
             <span className="glance-icon-dot tone-water" aria-hidden="true">
               <SvgWater size={16} />
             </span>
             <span className="glance-text-col">
               <span className="glance-label is-water">
-                {langConfig.waterShortLabel}: {todayHydration.todayCount} / {todayHydration.targetGlasses}
+                {HYDRATION_PILL_LABELS[language] || 'Hydration'}
               </span>
             </span>
           </button>
@@ -2851,7 +2979,9 @@ export const App: React.FC = () => {
             <div className="debug-cell">
               <span className="debug-key">Water Today</span>
               <span className="debug-val">
-                {todayHydration.todayCount} / {todayHydration.targetGlasses}
+                {todayHydration.lastDrankAt
+                  ? formatClockAndAgo(todayHydration.lastDrankAt, language)
+                  : 'No log yet'}
               </span>
             </div>
             <div className="debug-cell">
@@ -3518,30 +3648,13 @@ export const App: React.FC = () => {
               ) : null}
             </div>
           ) : waterReminderCard ? (
-            /* F5. CALM HYDRATION REMINDER & 8-GLASS PROGRESS CARD */
+            /* F5. CALM GENTLE HYDRATION REMINDER CARD (NO QUOTA COUNTER) */
             <div className="action-card">
               <div className="eyebrow-pill eyebrow-water">
                 <SvgWater size={15} />
                 <span>{cleanBadgeText(langConfig.waterReminderBadge)}</span>
               </div>
-              <div className="assistant-text-large">{langConfig.waterReminderPrompt}</div>
-
-              <div className="hydration-meter-inset">
-                <div className="hydration-meter-head">
-                  <span className="hydration-meter-label">{langConfig.todayWaterLabel}</span>
-                  <span className="hydration-editorial-count">
-                    {waterReminderCard.count} / {waterReminderCard.target}
-                  </span>
-                </div>
-                <div className="hydration-segments-row" aria-label={langConfig.waterProgressLabel(waterReminderCard.count, waterReminderCard.target)}>
-                  {Array.from({ length: Math.max(1, waterReminderCard.target) }).map((_, idx) => (
-                    <span
-                      key={idx}
-                      className={`hydration-seg ${idx < waterReminderCard.count ? 'is-filled' : ''}`}
-                    />
-                  ))}
-                </div>
-              </div>
+              <div className="assistant-text-large">{waterReminderCard.message}</div>
 
               <div className="confirm-buttons-stack">
                 <button
@@ -3559,17 +3672,6 @@ export const App: React.FC = () => {
                 >
                   <SvgClock size={17} />
                   <span>{langConfig.waterSnoozeBtnLabel}</span>
-                </button>
-                <button
-                  type="button"
-                  className="subtle-link-btn"
-                  onClick={() => {
-                    clearPromptTimers();
-                    stopSpeaking();
-                    setWaterReminderCard(null);
-                  }}
-                >
-                  {langConfig.doneBtnLabel}
                 </button>
               </div>
             </div>
@@ -3602,10 +3704,9 @@ export const App: React.FC = () => {
                   <div className="recap-row-body">
                     <span className="recap-row-title">{langConfig.waterShortLabel}</span>
                     <span className="recap-row-value">
-                      {langConfig.waterProgressLabel(
-                        dailyRecapData.hydration.todayCount,
-                        dailyRecapData.hydration.targetGlasses
-                      )}
+                      {dailyRecapData.hydration.lastDrankAt
+                        ? formatClockAndAgo(dailyRecapData.hydration.lastDrankAt, language)
+                        : langConfig.notYetShort}
                     </span>
                   </div>
                 </div>
@@ -3660,9 +3761,33 @@ export const App: React.FC = () => {
               <div className="assistant-text-large">
                 {langConfig.confirmSaveTemplate(pendingMemory.item, pendingMemory.place)}
               </div>
-              {pendingMemory.transcript && (
-                <div className="transcript-quote-pill">“{pendingMemory.transcript}”</div>
-              )}
+              <input
+                type="text"
+                className="transcript-edit-input"
+                value={pendingMemory.transcript}
+                placeholder={langConfig.confirmSaveTemplate(pendingMemory.item, pendingMemory.place)}
+                aria-label="Edit memory transcript"
+                onChange={(e) => {
+                  const nextTranscript = e.target.value;
+                  setPendingMemory((prev) => {
+                    if (!prev) return prev;
+                    const parsed = parseMemoryItemAndPlace(
+                      nextTranscript,
+                      language,
+                      prev.item,
+                      prev.place,
+                      prev.itemKey
+                    );
+                    return {
+                      ...prev,
+                      transcript: nextTranscript,
+                      item: parsed.item,
+                      itemKey: parsed.itemKey,
+                      place: parsed.place
+                    };
+                  });
+                }}
+              />
               <div className="confirm-buttons-stack">
                 <button
                   type="button"
@@ -4033,7 +4158,8 @@ export const App: React.FC = () => {
 
         {/* CONCENTRIC ACOUSTIC RING VOICE CENTERPIECE (196px stage) */}
         <div className="mic-section">
-          <div className={`acoustic-stage is-${appState}`}>
+          <div className="mic-stage-anchor">
+            <div className={`acoustic-stage is-${appState}`}>
             <span className="acoustic-ring-outer" aria-hidden="true" />
             <span className="acoustic-ring-inner" aria-hidden="true" />
 
@@ -4113,6 +4239,29 @@ export const App: React.FC = () => {
                 </svg>
               )}
             </button>
+            </div>
+            <button
+              type="button"
+              className={`quick-type-btn ${showQuickTypeInput ? 'is-active' : ''}`}
+              onClick={() => setShowQuickTypeInput((prev) => !prev)}
+              aria-label="Type or dictate"
+              title="Type or dictate"
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2" y="5" width="20" height="14" rx="2.5" />
+                <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" />
+              </svg>
+            </button>
           </div>
           <span className="mic-bottom-label">
             {appState === 'listening'
@@ -4123,6 +4272,32 @@ export const App: React.FC = () => {
               ? langConfig.oneMoment
               : langConfig.tapToSpeak}
           </span>
+          {showQuickTypeInput && (
+            <form
+              className="quick-type-pill-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = quickTypeText.trim();
+                if (!clean || appState === 'listening' || appState === 'thinking') return;
+                setQuickTypeText('');
+                setShowQuickTypeInput(false);
+                void handleVoiceInput(clean, null);
+              }}
+            >
+              <input
+                type="text"
+                className="quick-type-pill-input"
+                value={quickTypeText}
+                onChange={(e) => setQuickTypeText(e.target.value)}
+                placeholder="Speak via Wispr Flow or type in ଓଡ଼ିଆ / English..."
+                aria-label="Type or dictate message"
+                autoFocus
+              />
+              <button type="submit" className="quick-type-send-btn">
+                Send
+              </button>
+            </form>
+          )}
         </div>
 
         {/* HIDDEN-BY-DEFAULT COLLAPSIBLE PROMPT HINTS */}

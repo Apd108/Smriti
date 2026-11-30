@@ -24,7 +24,7 @@ export const SYNONYM_MAP: Record<string, string[]> = {
   keys: [
     'keys', 'key', 'chaabi', 'chabi', 'chaavi', 'chavi', 'kunji', 'chawi', 'saavi',
     'taalam', 'killi', 'thaakkol', 'thakkol', 'chavi', 'chabi-kathi', 'house keys',
-    'छपी', 'चबी', 'चाबी', 'चावी', 'சாவி', 'తాళం', 'చావి', 'ଚାବି', 'ଛାବି', 'ଚାଭି', 'চাবি', 'किल्ली',
+    'छपी', 'चबी', 'चाबी', 'चावी', 'சாவி', 'తాళం', 'తాళాలు', 'చావి', 'ଚାବି', 'ଛାବି', 'ଚାଭି', 'চাবি', 'किल्ली',
     'താക്കോൽ', 'താക്കോല്', 'താക്കോലു', 'ചാവി'
   ],
   glasses: [
@@ -319,6 +319,17 @@ function hydrateAudioRecord<
   return { ...record, audioBlob: null };
 }
 
+export function sortMemoriesByPriority(items: MemoryItem[]): MemoryItem[] {
+  return [...items].sort((a, b) => {
+    const aDemo = Boolean(a.isDemo);
+    const bDemo = Boolean(b.isDemo);
+    if (aDemo !== bDemo) {
+      return aDemo ? 1 : -1;
+    }
+    return (b.timestamp || 0) - (a.timestamp || 0);
+  });
+}
+
 // ---------- MEMORIES STORE ----------
 
 export async function saveMemory(
@@ -326,21 +337,25 @@ export async function saveMemory(
 ): Promise<MemoryItem> {
   const db = await openDb();
   const canonicalSource = getCanonicalItem(memory.itemKey || memory.item);
-  const resolvedItemKey = canonicalToItemKey(memory.itemKey || canonicalSource);
+  const resolvedItemKey = canonicalToItemKey(canonicalSource);
+  const normResolvedKey = normalizeWord(resolvedItemKey);
+  const normCanonical = normalizeWord(canonicalSource);
 
   const existingMemories = await getAllMemories();
-  const existingMatch = existingMemories.find((m) => {
+  const matchingMemories = existingMemories.filter((m) => {
     const existingCanonical = normalizeWord(getCanonicalItem(m.itemKey || m.item));
+    const existingKeyNorm = m.itemKey ? normalizeWord(m.itemKey) : '';
+    const existingItemNorm = normalizeWord(m.item);
     return (
-      existingCanonical === normalizeWord(canonicalSource) ||
-      (m.itemKey && normalizeWord(m.itemKey) === normalizeWord(resolvedItemKey))
+      (normCanonical && existingCanonical === normCanonical) ||
+      (normResolvedKey && existingKeyNorm === normResolvedKey) ||
+      (normCanonical && existingItemNorm === normCanonical)
     );
   });
 
   const finalItem: MemoryItem = {
     id:
       memory.id ||
-      existingMatch?.id ||
       'mem_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
     itemKey: resolvedItemKey,
     item: memory.item,
@@ -357,6 +372,12 @@ export async function saveMemory(
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
+    for (const old of matchingMemories) {
+      if (old.id !== finalItem.id) {
+        store.delete(old.id);
+        audioCache.delete(old.id);
+      }
+    }
     const putRequest = store.put(storableRecord);
 
     putRequest.onsuccess = () => resolve(hydrateAudioRecord(storableRecord));
@@ -374,8 +395,7 @@ export async function getAllMemories(): Promise<MemoryItem[]> {
     getRequest.onsuccess = () => {
       const rawItems: MemoryItem[] = getRequest.result || [];
       const items = rawItems.map((item) => hydrateAudioRecord(item));
-      items.sort((a, b) => b.timestamp - a.timestamp);
-      resolve(items);
+      resolve(sortMemoriesByPriority(items));
     };
 
     getRequest.onerror = () => reject(getRequest.error);
@@ -415,7 +435,7 @@ export async function findMemory(
   });
 
   if (exactMatches.length > 0) {
-    return { matches: exactMatches, exact: true };
+    return { matches: sortMemoriesByPriority(exactMatches), exact: true };
   }
 
   const fuzzyMatches: MemoryItem[] = [];
@@ -448,7 +468,7 @@ export async function findMemory(
     }
   }
 
-  return { matches: fuzzyMatches, exact: false };
+  return { matches: sortMemoriesByPriority(fuzzyMatches), exact: false };
 }
 
 export async function seedDemoMemories(items: MemoryItem[]): Promise<void> {

@@ -90,6 +90,33 @@ function extractPlace(text: string, itemStr: string, language: LanguageCode): st
   return (LANGUAGES[language] || LANGUAGES['hi-IN']).defaultDrawerPlace;
 }
 
+export function parseMemoryItemAndPlace(
+  transcript: string,
+  language: LanguageCode,
+  fallbackItem: string,
+  fallbackPlace: string,
+  fallbackItemKey?: string
+): { itemKey?: string; item: string; place: string } {
+  const trimmed = transcript.trim();
+  if (!trimmed) {
+    return { itemKey: fallbackItemKey, item: fallbackItem, place: fallbackPlace };
+  }
+  const localizedItems = LOCALIZED_ITEM_NAMES[language] || LOCALIZED_ITEM_NAMES['hi-IN'];
+  const extracted = extractItemFromText(trimmed);
+  if (extracted) {
+    const nativeItem = localizedItems[extracted.canonical] || extracted.canonical;
+    const itemKey = canonicalToItemKey(extracted.canonical);
+    const place = extractPlace(trimmed, extracted.item, language);
+    return { itemKey, item: nativeItem, place };
+  }
+  const extractedPlace = extractPlace(trimmed, fallbackItem, language);
+  return {
+    itemKey: fallbackItemKey,
+    item: fallbackItem,
+    place: extractedPlace || fallbackPlace
+  };
+}
+
 function detectDocumentPresetHint(lower: string): DocumentPresetId | undefined {
   if (/bill|electricity|bijli|ବିଲ୍|ബിൽ|கட்டணம்|బిల్లు|বিদ্যুৎ|वीज/.test(lower)) {
     return 'electricity_bill';
