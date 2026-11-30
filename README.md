@@ -1,5 +1,7 @@
 # Tarang — Voice-First Daily & Safety Companion for Indian Seniors
 
+> **Live Demo:** [https://tarang-qfcq.onrender.com/](https://tarang-qfcq.onrender.com/) *(Hosted on Render Free Tier — allow ~45s cold start if sleeping; works 100% offline/zero-API as well)*
+
 **Tarang** is a calm-tech, voice-first progressive web companion built for Indian senior citizens (60+) living independently with weak eyesight, shaky hands, and mild memory loss — featuring a live family safety bridge for caregivers.
 
 ---
